@@ -61,7 +61,7 @@ This module provides:
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, List, Optional, Sequence
 
 import torch
 
@@ -308,6 +308,144 @@ def structure_features(
         features = features / (features.norm(dim=-1, keepdim=True) + 1e-12)
 
     return features
+
+
+def atom_features(
+    batch: AtomsGraph,
+    score_model: "ScoreModel",
+    positions: Optional[torch.Tensor] = None,
+    normalize: bool = True,
+) -> torch.Tensor:
+    """Compute one feature vector per **atom** in *batch* -- no pooling.
+
+    Same backbone forward pass as :func:`structure_features`, stopping
+    before the per-structure pooling step, for callers that need each
+    atom's own local-environment feature rather than one summary vector
+    per structure -- e.g. measuring how *internally* similar a structure's
+    atoms are to each other (a proxy for local symmetry/order), which a
+    pooled feature cannot distinguish from a structure whose atoms are all
+    different but happen to average out to the same point.
+
+    Unlike :func:`structure_features`, this does **not** exclude fixed
+    (template) atoms -- there is no pooling here for them to dilute, so
+    every atom in *batch* gets a feature. A caller that needs to exclude
+    them can do so with ``batch.mask`` on the returned tensor, using
+    ``batch.batch`` to know which atom belongs to which structure.
+
+    Parameters
+    ----------
+    batch : AtomsGraph
+        A batch of structures.  Its neighbour list is used as-is.
+    score_model : ScoreModel
+        The score model whose translator and backbone define the feature.
+    positions : torch.Tensor, optional
+        Positions to substitute for ``batch.pos``.  Pass a tensor with
+        ``requires_grad=True`` to obtain features that are differentiable
+        with respect to the atomic positions.  When ``None``, ``batch.pos``
+        is used.
+    normalize : bool, optional
+        Whether to scale each atom's feature vector to unit length.
+        Defaults to ``True``, for the same reason as
+        :func:`structure_features`: makes any downstream kernel bandwidth
+        independent of the backbone activations' overall magnitude.
+
+    Returns
+    -------
+    torch.Tensor
+        Feature tensor of shape ``(n_nodes, n_features)``, one row per atom
+        across the whole batch, in ``batch``'s own node order. Group by
+        structure via ``batch.batch``.
+    """
+    translated = score_model.translator.translate_input(batch, positions=positions)
+    out = score_model.representation(translated)
+    rep = score_model.translator.extract_representation(batch, out)
+
+    # (n_nodes, n_features, 1) -> (n_nodes, n_features)
+    scalar = rep.scalar.squeeze(-1)
+
+    if normalize:
+        scalar = scalar / (scalar.norm(dim=-1, keepdim=True) + 1e-12)
+
+    return scalar
+
+
+def atom_features_from_structures(
+    score_model: "ScoreModel",
+    structures: Sequence["Atoms"],
+    cutoff: float = 6.0,
+    batch_size: int = 64,
+    device: Optional[torch.device] = None,
+    fully_connected: bool = False,
+    normalize: bool = True,
+) -> List[torch.Tensor]:
+    """Per-atom backbone features for a set of ASE structures, grouped by
+    structure.
+
+    Mirrors :meth:`FeatureArchive.from_structures`'s graph construction
+    (same *cutoff*/*fully_connected*/*batch_size* handling, so features sit
+    in the same space as :func:`structure_features` would use for the same
+    structures) but stops before pooling, via :func:`atom_features`.
+
+    Does not support ``n_template`` masking (unlike
+    :meth:`FeatureArchive.from_structures`) -- there is no pooling step
+    here for a template to need excluding from; callers with a template
+    should filter the returned per-structure tensors using each
+    structure's own ``FixAtoms`` indices instead.
+
+    Parameters
+    ----------
+    score_model : ScoreModel
+        The score model defining the feature space.
+    structures : Sequence[Atoms]
+        Structures to featurise.
+    cutoff : float, optional
+        Neighbour-list cutoff used when converting to graphs.  Should match
+        the cutoff the score model was trained with.
+    batch_size : int, optional
+        Number of structures featurised per forward pass.
+    device : torch.device, optional
+        Device to run on.  Defaults to the score model's device.
+    fully_connected : bool, optional
+        Build each graph with the fully-connected backbone topology
+        instead of a *cutoff*-based neighbour list.  Must match how the
+        structures being compared against were built.  Defaults to
+        ``False``.
+    normalize : bool, optional
+        Forwarded to :func:`atom_features`.  Defaults to ``True``.
+
+    Returns
+    -------
+    list of torch.Tensor
+        One tensor per input structure, in the same order, each of shape
+        ``(n_atoms_i, n_features)``.  Empty list for empty *structures*.
+    """
+    from torch_geometric.data import Batch
+
+    if len(structures) == 0:
+        return []
+
+    if device is None:
+        device = next(score_model.parameters()).device
+
+    results: List[torch.Tensor] = []
+    with torch.no_grad():
+        for start in range(0, len(structures), batch_size):
+            chunk = structures[start : start + batch_size]
+            graphs = [
+                AtomsGraph.from_atoms(
+                    atoms, cutoff=cutoff, fully_connected=fully_connected
+                )
+                for atoms in chunk
+            ]
+            for graph in graphs:
+                graph.update_graph()
+            batch = Batch.from_data_list(graphs).to(device)
+            per_atom = atom_features(batch, score_model, normalize=normalize)
+            idx = batch.batch
+            for i in range(len(chunk)):
+                results.append(per_atom[idx == i])
+
+    return results
 
 
 def _squared_distances(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:

@@ -13,6 +13,8 @@ from agedi.diffusion.novelty import (
     NoveltyCalibrator,
     _time_factor,
     NoveltyGuidanceConfig,
+    atom_features,
+    atom_features_from_structures,
     novelty_guidance_step,
     resolve_novelty_config,
     structure_features,
@@ -140,6 +142,118 @@ def test_features_ignore_fixed_atoms(score_model):
 def test_features_reject_bad_pool(score_model, water):
     with pytest.raises(ValueError, match="pool must be"):
         structure_features(make_batch([water]), score_model, pool="median")
+
+
+# ---------------------------------------------------------------------------
+# atom_features / atom_features_from_structures
+# ---------------------------------------------------------------------------
+
+
+def test_atom_features_shape_and_normalisation(score_model, water, ammonia):
+    with torch.no_grad():
+        f = atom_features(make_batch([water, ammonia]), score_model)
+
+    assert f.shape == (3 + 4, 64)
+    assert torch.allclose(f.norm(dim=-1), torch.ones(7), atol=1e-5)
+
+
+def test_atom_features_do_not_pool(score_model, water):
+    """The whole point: one row per atom, not one per structure."""
+    with torch.no_grad():
+        atoms_f = atom_features(make_batch([water]), score_model)
+        struct_f = structure_features(make_batch([water]), score_model)
+
+    assert atoms_f.shape == (3, 64)
+    assert struct_f.shape == (1, 64)
+
+
+@pytest.mark.parametrize("transform", ["translation", "permutation", "rotation"])
+def test_atom_features_are_invariant(score_model, water, transform):
+    """Per-atom features move with their atom under a symmetry of the
+    structure, but the set of feature vectors is invariant."""
+    moved = water.copy()
+    perm = None
+    if transform == "translation":
+        moved.positions += [0.37, -0.21, 0.55]
+    elif transform == "permutation":
+        perm = [2, 0, 1]
+        moved = water[perm]
+    else:
+        moved.rotate(37, "z", center="COU")
+
+    with torch.no_grad():
+        base = atom_features(make_batch([water]), score_model)
+        other = atom_features(make_batch([moved]), score_model)
+
+    if perm is not None:
+        base = base[perm]
+    assert (base - other).norm().item() < 1e-4
+
+
+def test_atom_features_distinguish_environments(score_model, water):
+    """Water's O and H atoms sit in genuinely different environments and
+    must not collapse to the same feature vector."""
+    with torch.no_grad():
+        f = atom_features(make_batch([water]), score_model)
+
+    # ase.build.molecule("H2O") orders atoms as O, H, H.
+    assert (f[0] - f[1]).norm().item() > 1e-2
+    assert (f[1] - f[2]).norm().item() < 1e-4  # the two H atoms are equivalent
+
+
+def test_atom_features_mean_matches_structure_features(score_model, water, ammonia):
+    """Manually mean-pooling the per-atom features (no masking involved)
+    must reproduce structure_features(pool="mean") exactly."""
+    with torch.no_grad():
+        batch = make_batch([water, ammonia])
+        atoms_f = atom_features(batch, score_model, normalize=False)
+        struct_f = structure_features(batch, score_model, pool="mean", normalize=False)
+
+    idx = batch.batch
+    manual = torch.stack(
+        [atoms_f[idx == i].mean(dim=0) for i in range(batch.batch_size)]
+    )
+    assert torch.allclose(manual, struct_f, atol=1e-5)
+
+
+def test_atom_features_from_structures_shapes(score_model, water, ammonia):
+    results = atom_features_from_structures(score_model, [water, ammonia], cutoff=CUTOFF)
+
+    assert len(results) == 2
+    assert results[0].shape == (3, 64)  # water
+    assert results[1].shape == (4, 64)  # ammonia
+
+
+def test_atom_features_from_structures_empty(score_model):
+    assert atom_features_from_structures(score_model, [], cutoff=CUTOFF) == []
+
+
+def test_atom_features_from_structures_matches_direct_call(score_model, water, ammonia):
+    """The chunked, structure-list API must agree with a direct
+    atom_features() call on a manually built batch of the same structures."""
+    with torch.no_grad():
+        direct = atom_features(make_batch([water, ammonia]), score_model)
+
+    results = atom_features_from_structures(score_model, [water, ammonia], cutoff=CUTOFF)
+    via_helper = torch.cat(results, dim=0)
+
+    assert torch.allclose(direct, via_helper, atol=1e-5)
+
+
+def test_atom_features_from_structures_batching_does_not_change_results(
+    score_model, water, ammonia
+):
+    """Splitting the same structures across multiple forward passes
+    (batch_size=1) must give the same features as one pass (batch_size=64)."""
+    one_pass = atom_features_from_structures(
+        score_model, [water, ammonia], cutoff=CUTOFF, batch_size=64
+    )
+    chunked = atom_features_from_structures(
+        score_model, [water, ammonia], cutoff=CUTOFF, batch_size=1
+    )
+
+    for a, b in zip(one_pass, chunked):
+        assert torch.allclose(a, b, atol=1e-5)
 
 
 def test_features_do_not_clobber_batch_representation(score_model, water):
