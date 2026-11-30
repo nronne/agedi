@@ -434,6 +434,11 @@ class AtomsGraph(Data):
             pbc=self.pbc.detach().cpu().numpy(),
         )
 
+        if "inpaint_mask" in self._store:
+            atoms.arrays["inpaint_mask"] = (
+                self.inpaint_mask.detach().cpu().numpy()
+            )
+
         if "energy_prediction" in self._store:
             energy = self.energy_prediction.item()
             atoms.calc = SinglePointCalculator(atoms, energy=energy)
@@ -633,6 +638,7 @@ class AtomsGraph(Data):
                 dtype=self.pos.dtype,
                 batch_idx=batch_idx,
             )
+            self._refresh_edge_batch_slices()
             return True
 
         # Fully-connected path: topology is static (all pairs, zero shifts).
@@ -708,7 +714,46 @@ class AtomsGraph(Data):
                 cutoff,
                 self.pbc,
             )
+        self._refresh_edge_batch_slices()
         return True
+
+    def _refresh_edge_batch_slices(self) -> None:
+        """Resync ``Batch._slice_dict``/``_inc_dict`` after an edge rebuild.
+
+        On a ``Batch``, PyG fixes each key's per-graph boundaries once, in
+        ``Batch.from_data_list()``. ``update_graph()`` reassigns
+        ``edge_index``/``shift_vectors`` in place on every call, and a
+        cutoff-based neighbour list can have a different per-graph edge count
+        after atoms move (e.g. during relaxation) than it did when the batch
+        was created. Left unrefreshed, those stale boundaries make
+        ``Batch.to_data_list()`` slice ``edge_index`` at the wrong offsets and
+        raise a ``narrow()`` out-of-range ``RuntimeError``. Node-indexed keys
+        (``x``, ``pos``, ...) don't need this: atom counts never change, so
+        their boundaries stay valid. ``edge_index``'s ``_inc_dict`` entry
+        (the per-graph node-index offset) is likewise untouched by an edge
+        rebuild and needs no refresh -- only its ``_slice_dict`` boundaries
+        (and ``shift_vectors``', which shares the same per-edge grouping) do.
+
+        Only keys :meth:`~torch_geometric.data.Batch.from_data_list` already
+        tracks are touched: some batches (e.g. inpainting's initial graphs)
+        are built with no ``edge_index`` yet, so PyG never created an
+        ``_inc_dict`` entry for it; adding it here regardless would make
+        ``to_data_list()`` try to slice it and raise ``KeyError`` on the
+        missing ``_inc_dict`` lookup.
+        """
+        if not (isinstance(self, Batch) and hasattr(self, "_slice_dict")):
+            return
+        keys = [k for k in ("edge_index", "shift_vectors") if k in self._slice_dict]
+        if not keys:
+            return
+        edge_batch = self.batch[self.edge_index[0]]
+        counts = torch.bincount(edge_batch, minlength=self.num_graphs)
+        bounds = torch.zeros(
+            self.num_graphs + 1, dtype=torch.long, device=counts.device
+        )
+        torch.cumsum(counts, dim=0, out=bounds[1:])
+        for key in keys:
+            self._slice_dict[key] = bounds
 
     @staticmethod
     def _make_graph_matscipy(
@@ -1197,8 +1242,19 @@ class AtomsGraph(Data):
         if representation.vector is not None:
             self.add_batch_attr("repr_vector", representation.vector, type="node")
 
-    def wrap_positions(self) -> None:
+    def wrap_positions(self, atom_mask: Optional[torch.Tensor] = None) -> None:
         """Wrap the positions of the atoms to the unit cell.
+
+        Parameters
+        ----------
+        atom_mask : torch.Tensor, optional
+            Boolean mask over atoms, shape ``(n_atoms,)``.  Atoms marked
+            ``False`` keep their exact input ``pos``, bypassing the
+            fractional round-trip entirely — the round-trip is not bit-exact
+            even for positions that are already inside the cell, so this
+            matters for atoms that must stay untouched (e.g. converged
+            structures in a batched relaxation).  Defaults to wrapping every
+            atom.
 
         Returns
         -------
@@ -1210,7 +1266,10 @@ class AtomsGraph(Data):
         pbc = torch.repeat_interleave(self.pbc.view(-1, 3), self.n_atoms.view(-1), dim=0)
         f = self.pos_to_frac(self.pos)
         f = torch.where(pbc, f % 1, f)
-        self.pos = self.frac_to_pos(f)
+        new_pos = self.frac_to_pos(f)
+        if atom_mask is not None:
+            new_pos = torch.where(atom_mask.view(-1, 1), new_pos, self.pos)
+        self.pos = new_pos
 
 
     def apply_mask(self, x: torch.Tensor, val: float = 0.0) -> torch.Tensor:

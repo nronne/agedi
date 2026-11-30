@@ -341,6 +341,17 @@ class Dataset(LightningDataModule):
         else:
             self.regressor_train_loader = None
 
+    # Tolerance for the confinement check below, in Angstrom. AtomsGraph
+    # positions are float32 (see AtomsGraph.from_atoms's `dtype` default),
+    # while the bounds here are compared as exact float64 -- so a position
+    # that agedi.relax's per-step clamp placed exactly on the boundary can
+    # round to a float32 value a couple of ULPs (~1e-6 Angstrom at typical
+    # slab-height magnitudes) on the wrong side of it. That's quantisation
+    # noise, not a real escape from the box, so it must not fail this check.
+    # 1e-4 sits several orders of magnitude above that noise floor and
+    # several below any physically meaningful displacement.
+    _CONFINEMENT_ATOL = 1e-4
+
     def _check_confinement(self, dataset: List["AtomsGraph"], confinement: Tuple[float, float]) -> None:
         """Check that all unmasked atoms in *dataset* lie within *confinement*.
 
@@ -354,11 +365,13 @@ class Dataset(LightningDataModule):
         Raises
         ------
         ValueError
-            If any unmasked atom has a Z position outside the confinement.
+            If any unmasked atom has a Z position outside the confinement by
+            more than :attr:`_CONFINEMENT_ATOL`.
             The error message includes a suggested confinement that covers all
             unmasked atoms.
         """
         z_min, z_max = float(confinement[0]), float(confinement[1])
+        atol = self._CONFINEMENT_ATOL
 
         all_z: List[torch.Tensor] = []
         for ag in dataset:
@@ -378,7 +391,7 @@ class Dataset(LightningDataModule):
         actual_min = all_z_cat.min()
         actual_max = all_z_cat.max()
 
-        if actual_min < z_min or actual_max > z_max:
+        if actual_min < z_min - atol or actual_max > z_max + atol:
             raise ValueError(
                 f"Unmasked atoms have Z positions outside the confinement "
                 f"[{z_min:.3f}, {z_max:.3f}]. "

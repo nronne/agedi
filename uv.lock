@@ -17,7 +17,6 @@ wheels = [
 
 [[package]]
 name = "agedi"
-version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "ase" },
@@ -57,7 +56,7 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'test'" },
     { name = "rich-click" },
     { name = "ruff", marker = "extra == 'test'" },
-    { name = "schnetpack", marker = "extra == 'full'", git = "https://github.com/atomistic-machine-learning/schnetpack.git" },
+    { name = "schnetpack", marker = "extra == 'full'", specifier = ">=2.2.0" },
     { name = "tensorboard" },
     { name = "torch" },
     { name = "torch-ema" },
@@ -2390,7 +2389,7 @@ wheels = [
 [[package]]
 name = "schnetpack"
 version = "2.2.0"
-source = { git = "https://github.com/atomistic-machine-learning/schnetpack.git#de850ebf5dc00f6327c12824e20afb7879f5b596" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ase" },
     { name = "black", extra = ["jupyter"] },
@@ -2417,6 +2416,10 @@ dependencies = [
     { name = "torchmetrics" },
     { name = "tqdm" },
     { name = "vesin" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/df/e3/cc25348167de803f4618330fee8ca2b2c4899e14c317927cc5642e09175f/schnetpack-2.2.0.tar.gz", hash = "sha256:28379cc38516f5112faa1f484c9102487855bc2c4a7a03c89997c2a6145f8519", size = 185327 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ee/a7/ac4901f0560730c5459252e74d73b3d347a8f35e79d94848838df7ad83ef/schnetpack-2.2.0-py3-none-any.whl", hash = "sha256:b06cb31093c7b6771812bad29466cf018150b0c8061f9826dfe5a85ced5d3cca", size = 247902 },
 ]
 
 [[package]]
