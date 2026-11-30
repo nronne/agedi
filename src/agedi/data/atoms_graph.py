@@ -638,6 +638,7 @@ class AtomsGraph(Data):
                 dtype=self.pos.dtype,
                 batch_idx=batch_idx,
             )
+            self._refresh_edge_batch_slices()
             return True
 
         # Fully-connected path: topology is static (all pairs, zero shifts).
@@ -713,7 +714,46 @@ class AtomsGraph(Data):
                 cutoff,
                 self.pbc,
             )
+        self._refresh_edge_batch_slices()
         return True
+
+    def _refresh_edge_batch_slices(self) -> None:
+        """Resync ``Batch._slice_dict``/``_inc_dict`` after an edge rebuild.
+
+        On a ``Batch``, PyG fixes each key's per-graph boundaries once, in
+        ``Batch.from_data_list()``. ``update_graph()`` reassigns
+        ``edge_index``/``shift_vectors`` in place on every call, and a
+        cutoff-based neighbour list can have a different per-graph edge count
+        after atoms move (e.g. during relaxation) than it did when the batch
+        was created. Left unrefreshed, those stale boundaries make
+        ``Batch.to_data_list()`` slice ``edge_index`` at the wrong offsets and
+        raise a ``narrow()`` out-of-range ``RuntimeError``. Node-indexed keys
+        (``x``, ``pos``, ...) don't need this: atom counts never change, so
+        their boundaries stay valid. ``edge_index``'s ``_inc_dict`` entry
+        (the per-graph node-index offset) is likewise untouched by an edge
+        rebuild and needs no refresh -- only its ``_slice_dict`` boundaries
+        (and ``shift_vectors``', which shares the same per-edge grouping) do.
+
+        Only keys :meth:`~torch_geometric.data.Batch.from_data_list` already
+        tracks are touched: some batches (e.g. inpainting's initial graphs)
+        are built with no ``edge_index`` yet, so PyG never created an
+        ``_inc_dict`` entry for it; adding it here regardless would make
+        ``to_data_list()`` try to slice it and raise ``KeyError`` on the
+        missing ``_inc_dict`` lookup.
+        """
+        if not (isinstance(self, Batch) and hasattr(self, "_slice_dict")):
+            return
+        keys = [k for k in ("edge_index", "shift_vectors") if k in self._slice_dict]
+        if not keys:
+            return
+        edge_batch = self.batch[self.edge_index[0]]
+        counts = torch.bincount(edge_batch, minlength=self.num_graphs)
+        bounds = torch.zeros(
+            self.num_graphs + 1, dtype=torch.long, device=counts.device
+        )
+        torch.cumsum(counts, dim=0, out=bounds[1:])
+        for key in keys:
+            self._slice_dict[key] = bounds
 
     @staticmethod
     def _make_graph_matscipy(

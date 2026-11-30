@@ -1,6 +1,6 @@
 """Local structure relaxation using a trained force-field regressor."""
 
-from typing import List, Optional, Sequence, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 from ase import Atoms
@@ -18,7 +18,10 @@ from ._common import resolve_cutoff
 
 
 def _graph_from_atoms(
-    atoms: Atoms, cutoff: float, fully_connected: bool = False
+    atoms: Atoms,
+    cutoff: float,
+    fully_connected: bool = False,
+    confinement: Optional[Tuple[float, float]] = None,
 ) -> AtomsGraph:
     """Build a graph from *atoms*, carrying ``FixAtoms`` over to the mask.
 
@@ -33,9 +36,22 @@ def _graph_from_atoms(
     instead, silently changing the physics and, as the per-graph edge count
     drifts, eventually breaking ``Batch.to_data_list()`` (whose slicing
     metadata is fixed at ``Batch.from_data_list()`` time).
+
+    ``confinement``, when given, is stored on the graph the same way and is
+    what makes :func:`~agedi.diffusion.guidance.post_diffusion_relaxation_step`
+    clamp each step's z-positions back into ``(z_min, z_max)`` -- the L-BFGS
+    force field has no notion of the confinement box on its own, so without
+    this a structure can relax to a geometry outside the box the diffusion
+    model was confined to, which then fails
+    :func:`~agedi.api.create_dataset`'s confinement check on the next
+    training round.
     """
     graph = AtomsGraph.from_atoms(
-        atoms, cutoff=cutoff, initialize_mask=True, fully_connected=fully_connected
+        atoms,
+        cutoff=cutoff,
+        initialize_mask=True,
+        fully_connected=fully_connected,
+        confinement=confinement,
     )
     for constraint in atoms.constraints:
         if isinstance(constraint, FixAtoms):
@@ -52,6 +68,7 @@ def relax(
     batch_size: int = 64,
     cutoff: Optional[float] = None,
     max_step_size: float = 0.2,
+    confinement: Optional[Tuple[float, float]] = None,
     trajectory: bool = False,
     progress_bar: bool = False,
 ) -> Union[List[Atoms], List[List[Atoms]]]:
@@ -94,6 +111,16 @@ def relax(
     max_step_size:
         Maximum single-atom displacement per step, in Å.  Defaults to ``0.2``
         (ASE's default).
+    confinement:
+        Optional ``(z_min, z_max)`` bounds in Å.  When given, every atom's
+        z-position is clamped back into the box after each L-BFGS step (see
+        :func:`~agedi.diffusion.guidance.post_diffusion_relaxation_step`) --
+        matching how a confined diffusion model already constrains its
+        reverse trajectory.  Without this, the force field is free to relax
+        a structure outside the box the diffusion model was confined to,
+        which then fails :func:`~agedi.api.create_dataset`'s confinement
+        check the next time that structure is used for training. ``None``
+        (the default) applies no clamp.
     trajectory:
         When ``True``, return the full relaxation trajectory of every structure
         instead of only the final frame.
@@ -144,7 +171,9 @@ def relax(
     device = next(diffusion.parameters()).device
 
     graphs = [
-        _graph_from_atoms(atoms, cutoff, fully_connected=fully_connected)
+        _graph_from_atoms(
+            atoms, cutoff, fully_connected=fully_connected, confinement=confinement
+        )
         for atoms in flat_structures
     ]
     n_structures = len(graphs)

@@ -239,6 +239,89 @@ class TestRelaxFullyConnected:
         assert all(isinstance(a, Atoms) for a in out)
 
 
+class TestRelaxCutoffEdgeDrift:
+    def test_cutoff_model_does_not_crash_as_edges_drift(self, model):
+        """Regression test: the *default* (``fully_connected=False``) path
+        must survive per-graph edge counts drifting during relaxation too.
+
+        ``update_graph()`` reassigns ``edge_index``/``shift_vectors`` in
+        place every step; on a cutoff-based neighbour list that count changes
+        naturally as atoms move (e.g. a cramped cluster relaxing towards its
+        equilibrium spacing). ``Batch._slice_dict``/``_inc_dict`` for those
+        two keys are otherwise fixed once by ``Batch.from_data_list()``, so
+        without refreshing them, ``Batch.to_data_list()`` eventually slices
+        ``edge_index`` at stale offsets and raises a ``narrow()``
+        out-of-range ``RuntimeError`` -- the same failure class the
+        ``fully_connected=True`` fix above addressed, but for the model's
+        default setting.
+        """
+        structures = [
+            _cramped_cluster(n, seed=i) for i, n in enumerate([8, 12, 16, 20])
+        ]
+
+        out = relax(
+            model,
+            structures,
+            fmax=0.0001,
+            steps=150,
+            cutoff=3.0,
+            batch_size=4,
+        )
+
+        assert len(out) == 4
+        assert all(isinstance(a, Atoms) for a in out)
+
+
+class TestRelaxConfinement:
+    def test_without_confinement_atoms_leave_the_box(self, model):
+        """Sanity check establishing that the cramped cluster actually
+        expands past a tight z-window under EMT forces when left unconfined
+        -- otherwise the clamp test below would pass vacuously."""
+        structures = [_cramped_cluster(12, seed=0)]
+        z_min, z_max = L / 2 - 1.0, L / 2 + 1.0
+
+        out = relax(model, structures, fmax=0.0001, steps=150, cutoff=3.0)[0]
+
+        z = out.get_positions()[:, 2]
+        assert z.min() < z_min or z.max() > z_max
+
+    def test_confinement_clamps_z_positions_during_relaxation(self, model):
+        """Regression test: relax() must accept `confinement` and clamp every
+        step's z-positions into the box, mirroring what a confined diffusion
+        model already does during its reverse trajectory
+        (post_diffusion_relaxation_step already has this clamp; relax() just
+        never passed it a confinement tensor to act on). Without this, a
+        force-field relaxation can leave a structure outside the box the
+        diffusion model was confined to, which then fails
+        create_dataset()'s confinement check on the next training round.
+        """
+        structures = [_cramped_cluster(12, seed=0)]
+        z_min, z_max = L / 2 - 1.0, L / 2 + 1.0
+
+        out = relax(
+            model,
+            structures,
+            fmax=0.0001,
+            steps=150,
+            cutoff=3.0,
+            confinement=(z_min, z_max),
+        )[0]
+
+        z = out.get_positions()[:, 2]
+        assert z.min() >= z_min - 1e-4
+        assert z.max() <= z_max + 1e-4
+
+    def test_confinement_none_is_unaffected(self, model):
+        """Passing no confinement (the default) must behave exactly as
+        before this feature was added."""
+        structure = _structure()
+        out_a = relax(model, [structure], fmax=0.05, steps=30, cutoff=6.0)[0]
+        out_b = relax(
+            model, [structure], fmax=0.05, steps=30, cutoff=6.0, confinement=None
+        )[0]
+        assert np.allclose(out_a.get_positions(), out_b.get_positions(), atol=1e-8)
+
+
 class TestRelaxTrajectory:
     def test_returns_a_trajectory_per_structure(self, model):
         structures = [_structure(seed=i) for i in range(2)]
