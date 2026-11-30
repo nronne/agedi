@@ -266,8 +266,14 @@ class LBFGSStepSizer:
         All atoms are scaled by the same factor, derived from the longest
         single-atom displacement, so the step shortens along the eigendirection
         instead of being bent by per-atom clamping.
+
+        ``dr`` is sanitised first: comparisons against NaN are always False,
+        so a non-finite step would otherwise slip past the
+        ``longest_step >= limit`` check below unclamped instead of being
+        caught by it.
         """
         limit = self.maxstep if maxstep is None else maxstep
+        dr = torch.nan_to_num(dr, nan=0.0, posinf=0.0, neginf=0.0)
         longest_step = torch.norm(dr, dim=1).max()
         if longest_step >= limit:
             dr = dr * (limit / longest_step)
@@ -484,7 +490,13 @@ def force_field_guidance_step(
 
     # Get current positions and forces
     positions = batch.pos
-    forces = batch.forces_prediction
+    # Guard against non-finite force predictions: a regressor trained on only
+    # a handful of relaxed structures can be handed near-pure noise (t~1) or
+    # overlapping atoms early in a run and return NaN/Inf, which would
+    # otherwise poison this step and the L-BFGS history for every step after
+    # it. Zeroing a bad prediction degrades to "no guidance this step" for
+    # the affected atoms instead of corrupting the whole batch.
+    forces = torch.nan_to_num(batch.forces_prediction, nan=0.0, posinf=0.0, neginf=0.0)
     batch_idx = batch.batch
 
     # Initialize L-BFGS step sizer if not already done
