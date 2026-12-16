@@ -146,7 +146,7 @@ class ProbabilityFlowODESampler(Sampler):
         # Replicate confinement clamping from PositionsNoiser._denoise.
         if batch.confinement is not None and noiser.key == "pos":
             confinement = batch.confinement[batch.batch]  # (n_atoms, 2)
-            mobile = ~batch.mask
+            mobile = ~batch.get_mask("pos")
             clamped_z = torch.clamp(
                 new_r[:, 2],
                 min=confinement[:, 0],

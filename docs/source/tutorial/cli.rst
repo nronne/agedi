@@ -85,7 +85,8 @@ Important options:
   Accepts a comma-separated list to specify multiple noisers in one flag (e.g. ``--noisers ConfinedCellPositions,Types``),
   or repeat the flag (e.g. ``--noisers ConfinedCellPositions --noisers Types``).
 - ``--sde``: ``ve`` (default), ``vp``
-- ``--mask MaskFixed``: freezes atoms tagged with ASE ``FixAtoms``
+- ``--mask MaskFixed``: freezes atoms tagged with ASE ``FixAtoms``.  Use ``MaskFixedPositions``
+  to freeze only their positions, or ``MaskFixedTypes`` to freeze only their elements
 - ``--confinement zmin zmax``: z-direction confinement bounds (required for ``ConfinedCellPositions``)
 - ``--n_classes N``: restrict the ``Types`` noiser vocabulary to the first *N* element types
   (sorted by atomic number); defaults to all distinct types found in the training data

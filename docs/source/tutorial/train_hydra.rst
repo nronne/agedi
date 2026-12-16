@@ -115,7 +115,7 @@ default so you only need to set the values that differ from those defaults.
    batch_size: 64
    train_split: 0.9      # Fraction (float) or absolute count (int) for training
    val_split: 0.1        # Fraction (float) or absolute count (int) for validation
-   mask: none            # Masking strategy: none | MaskFixed
+   mask: none            # Masking strategy: none | MaskFixed | MaskFixedPositions | MaskFixedTypes
    canonical_cell: false # Store cells in canonical lower-triangular form
    repeat: null          # Number of repetition levels (null = disabled)
    repeat_epoch: null    # Epochs between repetition-level increases

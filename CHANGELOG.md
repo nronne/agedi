@@ -5,6 +5,26 @@ All notable changes to AGeDi will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Per-modality masks** — `AtomsGraph.mask_pos` and `AtomsGraph.mask_x` freeze
+  positions and elements independently, so an atom can have a fixed position
+  and a generated element, or the reverse. `mask` still freezes both, with
+  results identical to 1.5.0.
+  - `--mask MaskFixedPositions` and `--mask MaskFixedTypes` apply them to
+    `FixAtoms` atoms in training.
+  - Templates that carry their own `mask_pos` / `mask_x` have the free part of
+    their atoms generated during sampling.
+  - `AtomsGraph.apply_mask` accepts a noiser `key`.
+
+### Fixed
+- Sampling a `Types` model with a reduced element list (`type_map`) on a
+  template no longer crashes; template elements are now converted to the
+  model's element indices.
+- Passing an ASE `Atoms` template without `confinement` no longer raises an
+  `IndexError`.
+
 ## [1.5.0] - 2026-08-24
 
 ### Added

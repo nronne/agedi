@@ -70,6 +70,49 @@ During sampling, required defaults depend on enabled noisers:
 If a template is provided, generated atoms are appended to template atoms and
 template atoms are masked as fixed.
 
+Per-modality masks
+------------------
+
+``graph.mask`` freezes an atom completely.  Positions and elements can also be
+frozen separately:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Field
+     - Freezes
+     - Training option (applies to ``FixAtoms`` atoms)
+   * - ``mask``
+     - Position and element
+     - ``--mask MaskFixed``
+   * - ``mask_pos``
+     - Position only; the element is diffused
+     - ``--mask MaskFixedPositions``
+   * - ``mask_x``
+     - Element only; the position is diffused
+     - ``--mask MaskFixedTypes``
+
+A modality without its own mask uses ``mask``.  Assigning ``mask`` resets both
+per-modality masks.  Once either is set, reading ``mask`` returns the atoms
+frozen in *every* modality, and only those get diffusion time zero in training.
+
+When sampling, template atoms are frozen completely unless the template carries
+its own masks.  To keep a slab in place while generating its elements:
+
+.. code-block:: python
+
+   template = AtomsGraph.from_atoms(slab)
+   template.mask_x = torch.zeros(len(slab), dtype=torch.bool)
+   structures = sample(diffusion, n_samples=8, n_atoms=2, template=template)
+
+.. note::
+
+   With the shared ``mask``, the elements of frozen atoms still have a small
+   chance (about 1 % with the default schedule) of being masked out in a
+   training step.  This is unchanged from earlier releases.  An explicit
+   ``mask_x`` freezes elements strictly.
+
 Inpainting
 ----------
 

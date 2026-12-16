@@ -155,7 +155,7 @@ class TruncatedNormal(Distribution):
             # Single un-batched graph: broadcast the one confinement row.
             n_atoms = int(batch.n_atoms.sum().item())
             self.confinement = batch.confinement.expand(n_atoms, -1)
-        self.mask = batch.mask
+        self.mask = batch.get_mask(self.key or "pos")
 
     def _sample(self, mu: torch.Tensor, sigma: torch.Tensor, **kwargs) -> torch.Tensor:
         """Sample from the truncated normal distribution

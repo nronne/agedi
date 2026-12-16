@@ -8,7 +8,7 @@ from ase.constraints import FixAtoms
 from torch_geometric.loader import DataLoader
 from torch_geometric.transforms import BaseTransform
 
-from .atoms_graph import AtomsGraph
+from .atoms_graph import MASK_MODALITIES, AtomsGraph
 
 
 class Dataset(LightningDataModule):
@@ -86,7 +86,11 @@ class Dataset(LightningDataModule):
         data : List[Atoms]
             A list of ASE Atoms objects
         mask_method : str, optional
-            Method for computing the atom mask (e.g. ``"MaskFixed"``).
+            How to treat atoms tagged with ASE ``FixAtoms``:
+            ``"MaskFixed"`` freezes both their positions and elements,
+            ``"MaskFixedPositions"`` freezes positions only (elements are
+            still diffused), and ``"MaskFixedTypes"`` freezes elements only.
+            ``"none"`` or ``None`` freezes nothing.
         confinement : Tuple[float, float], optional
             Z-axis confinement bounds ``(z_min, z_max)`` applied to every structure.
         properties : List[Dict], optional
@@ -128,12 +132,17 @@ class Dataset(LightningDataModule):
             
             if mask_method is not None:
                 match mask_method:
-                    case "MaskFixed":
-                        mask = ag.mask
+                    case "MaskFixed" | "MaskFixedPositions" | "MaskFixedTypes":
+                        mask = torch.zeros_like(ag.x, dtype=torch.bool)
                         for constraint in d.constraints:
                             if isinstance(constraint, FixAtoms):
                                 mask[constraint.index] = True
-                        ag.mask = mask
+                        if mask_method == "MaskFixedPositions":
+                            ag.mask_pos = mask
+                        elif mask_method == "MaskFixedTypes":
+                            ag.mask_x = mask
+                        else:
+                            ag.mask = mask
                     case "none":
                         pass
                     case _:
@@ -282,6 +291,21 @@ class Dataset(LightningDataModule):
         """
         return self.test_loader
 
+    def _align_modality_masks(self) -> None:
+        """Give every graph the same set of per-modality masks.
+
+        PyG collates only the attributes of the first graph in a batch, so a
+        per-modality mask carried by some graphs but not others would be
+        dropped silently or fail to collate.  Graphs missing one get an
+        explicit copy of the mask they already use for that modality.
+        """
+        for key in MASK_MODALITIES:
+            has_own = [graph.has_modality_mask(key) for graph in self.dataset]
+            if any(has_own) and not all(has_own):
+                for graph, own in zip(self.dataset, has_own):
+                    if not own:
+                        setattr(graph, f"mask_{key}", graph.get_mask(key).clone())
+
     def set_phase(self, phase: int) -> None:
         """Switch the dataset to the given training phase.
 
@@ -296,6 +320,7 @@ class Dataset(LightningDataModule):
             ``phase_transforms[phase]``.
         """
         self.phase = phase
+        self._align_modality_masks()
 
         if self.phase_transforms is not None:
             new_datasets = []
@@ -376,11 +401,7 @@ class Dataset(LightningDataModule):
         all_z: List[torch.Tensor] = []
         for ag in dataset:
             pos = ag.pos  # shape [N, 3]
-            if "mask" in ag:
-                unmasked = ~ag.mask
-                z_positions = pos[unmasked, 2]
-            else:
-                z_positions = pos[:, 2]
+            z_positions = pos[~ag.get_mask("pos"), 2]
             if z_positions.numel() > 0:
                 all_z.append(z_positions)
 

@@ -269,7 +269,9 @@ _DEFAULT_NOISER = "CellPositions"
 )
 @click.option(
     "--mask",
-    type=click.Choice(["MaskFixed", "none"]),
+    type=click.Choice(
+        ["MaskFixed", "MaskFixedPositions", "MaskFixedTypes", "none"]
+    ),
     default="none",
     help="Masking to use for the data",
 )

@@ -8,7 +8,7 @@ import torch
 from ase import Atoms
 from rich.console import Console
 
-from agedi.data import AtomsGraph
+from agedi.data import MASK_MODALITIES, AtomsGraph
 
 from ._display import _print_sampling_config
 
@@ -78,7 +78,9 @@ def sample(
         ASE :class:`~ase.Atoms` object; the latter is automatically converted
         to an :class:`~agedi.AtomsGraph` (with ``confinement`` applied when
         provided).  When given, ``cell`` and ``pbc`` are taken from the
-        template unless explicitly provided.
+        template unless explicitly provided.  Template atoms are frozen; set
+        ``mask_pos`` or ``mask_x`` on an :class:`~agedi.AtomsGraph` template
+        to generate the positions or elements of some of them as well.
     cutoff:
         Neighbour-list cutoff radius in Ångström, used both for the sampled
         graphs and for featurising *novelty_reference*.  Should match the
@@ -148,12 +150,22 @@ def sample(
     if novelty_reference is not None and len(novelty_reference) > 0:
         from agedi.diffusion.novelty import FeatureArchive
 
+        _template_mask = None
+        if template is not None:
+            # Modalities without their own mask are frozen on a template, so
+            # only the explicit masks can make a template atom mobile.
+            _template_mask = torch.ones_like(template.x, dtype=torch.bool)
+            for _key in MASK_MODALITIES:
+                if template.has_modality_mask(_key):
+                    _template_mask &= template.get_mask(_key)
+
         _archive = FeatureArchive.from_structures(
             diffusion.score_model,
             novelty_reference,
             cutoff=cutoff,
             pool=novelty_guidance.pool if novelty_guidance is not None else "mean",
             n_template=0 if template is None else int(template.x.shape[0]),
+            template_mask=_template_mask,
             fully_connected=getattr(diffusion, "fully_connected", False),
         )
 

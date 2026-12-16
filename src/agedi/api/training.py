@@ -502,8 +502,11 @@ def train_from_atoms(
         Type of the conditioning module: ``"scalar"`` (default) or
         ``"integer"``.
     mask:
-        Atom-masking strategy: ``"MaskFixed"`` (freeze atoms tagged with
-        ASE :class:`~ase.constraints.FixAtoms`) or ``"none"`` (default).
+        Atom-masking strategy for atoms tagged with ASE
+        :class:`~ase.constraints.FixAtoms`: ``"MaskFixed"`` (freeze positions
+        and elements), ``"MaskFixedPositions"`` (freeze positions, diffuse
+        elements), ``"MaskFixedTypes"`` (freeze elements, diffuse positions)
+        or ``"none"`` (default).
     confinement:
         Z-direction confinement bounds ``(z_min, z_max)`` in Å.  Required
         when using the ``"ConfinedCellPositions"`` noiser.

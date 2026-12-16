@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, List, Optional, Sequence
 
 import torch
 
-from agedi.data import AtomsGraph
+from agedi.data import MASK_MODALITIES, AtomsGraph
 
 if TYPE_CHECKING:
     from ase import Atoms
@@ -211,6 +211,8 @@ class NoveltyGuidanceConfig:
 def _mobile_node_weights(batch: AtomsGraph) -> Optional[torch.Tensor]:
     """Return per-node weights that exclude fixed (template) atoms.
 
+    Atoms that are still generated in at least one modality count as mobile.
+
     Parameters
     ----------
     batch : AtomsGraph
@@ -223,7 +225,7 @@ def _mobile_node_weights(batch: AtomsGraph) -> Optional[torch.Tensor]:
         ``1.0`` for mobile ones, or ``None`` when the batch carries no mask
         (in which case every atom is mobile).
     """
-    if "mask" not in batch._store:
+    if not any(batch.has_mask(key) for key in MASK_MODALITIES):
         return None
     return (~batch.mask).to(batch.pos.dtype)
 
@@ -520,6 +522,7 @@ class FeatureArchive:
         n_template: int = 0,
         device: Optional[torch.device] = None,
         fully_connected: bool = False,
+        template_mask: Optional[torch.Tensor] = None,
     ) -> "FeatureArchive":
         """Build an archive by featurising a set of ASE structures.
 
@@ -555,6 +558,11 @@ class FeatureArchive:
             automatically).  Getting it wrong is silent: both sides still
             produce a feature vector, they are just off the manifold the
             backbone was trained on.  Defaults to ``False``.
+        template_mask : torch.Tensor, optional
+            Boolean tensor of length *n_template*, ``True`` for the template
+            atoms to exclude.  Needed when the positions or elements of some
+            template atoms are generated, since those count as mobile when
+            the samples are pooled.  Defaults to excluding the whole template.
 
         Returns
         -------
@@ -575,8 +583,17 @@ class FeatureArchive:
         if len(structures) == 0:
             return cls(None)
 
-        if n_template > 0:
-            too_small = [len(a) for a in structures if len(a) <= n_template]
+        if template_mask is None:
+            template_mask = torch.ones(n_template, dtype=torch.bool)
+        elif template_mask.shape != (n_template,):
+            raise ValueError(
+                f"template_mask must have shape ({n_template},), "
+                f"got {tuple(template_mask.shape)}."
+            )
+
+        if template_mask.any():
+            n_min = n_template + int(template_mask.all())
+            too_small = [len(a) for a in structures if len(a) < n_min]
             if too_small:
                 raise ValueError(
                     f"n_template={n_template} leaves no mobile atoms for "
@@ -603,7 +620,7 @@ class FeatureArchive:
                         # from_atoms happened to initialise, so the exclusion
                         # holds regardless of how the graph was constructed.
                         mask = torch.zeros(graph.x.shape[0], dtype=torch.bool)
-                        mask[:n_template] = True
+                        mask[:n_template] = template_mask.to(mask.device)
                         graph.mask = mask
                     graph.update_graph()
                 batch = Batch.from_data_list(graphs).to(device)
@@ -1103,8 +1120,8 @@ def novelty_guidance_step(
         # it shapes its mobile neighbours' representations through message
         # passing — and leaving it in would inflate the per-structure maximum
         # and shrink the step of the atoms that actually move.
-        mobile = _mobile_node_weights(batch)
-        if mobile is not None:
+        if batch.has_mask("pos"):
+            mobile = (~batch.get_mask("pos")).to(step.dtype)
             step = step * mobile.unsqueeze(-1)
 
         # Cap the step with one factor per structure, so the direction of the

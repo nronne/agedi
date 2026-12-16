@@ -19,7 +19,7 @@ import torch
 from torch_geometric.data import Batch
 from tqdm import tqdm
 
-from agedi.data import AtomsGraph
+from agedi.data import MASK_MODALITIES, AtomsGraph
 from agedi.diffusion.noisers import Noiser
 
 from .guidance import (
@@ -535,28 +535,26 @@ class Diffusion:
             noiser.initialize_graph(graph)
 
         if template is not None:
+            template_masks, template_values = self._prepare_template(template)
+
             new_graph = template.clone()
+            # The template's own masks have the wrong length for the combined
+            # graph and would interfere with the assignments below.
+            for name in ("mask", *(f"mask_{key}" for key in MASK_MODALITIES)):
+                if name in new_graph._store:
+                    del new_graph._store[name]
 
-            setattr(
-                new_graph,
-                "x",
-                torch.cat([template.x, graph.x]),
-            )
+            setattr(new_graph, "x", torch.cat([template_values["x"], graph.x]))
+            setattr(new_graph, "pos", torch.cat([template_values["pos"], graph.pos]))
 
-            setattr(
-                new_graph,
-                "pos",
-                torch.cat([template.pos, graph.pos]),
-            )
-
+            generated = torch.zeros_like(graph.x, dtype=torch.bool)
             setattr(
                 new_graph,
                 "mask",
-                torch.cat([
-                    torch.ones_like(template.x, dtype=torch.bool),
-                    torch.zeros_like(graph.x, dtype=torch.bool),
-                ]),
+                torch.cat([torch.ones_like(template.x, dtype=torch.bool), generated]),
             )
+            for key, template_mask in template_masks.items():
+                setattr(new_graph, f"mask_{key}", torch.cat([template_mask, generated]))
 
             setattr(new_graph, "n_atoms", template.n_atoms + graph.n_atoms)
 
@@ -570,6 +568,51 @@ class Diffusion:
                 setattr(new_graph, "pbc", pbc)
 
         return new_graph
+
+    def _prepare_template(
+        self, template: AtomsGraph
+    ) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        """Resolve which parts of a template are frozen, and its start values.
+
+        A template is frozen entirely unless it carries its own
+        ``mask_pos`` / ``mask_x``.  Template atoms left free in a modality by
+        such a mask start from that noiser's prior, like generated atoms.
+
+        Parameters
+        ----------
+        template : AtomsGraph
+            The template, with elements given as atomic numbers.
+
+        Returns
+        -------
+        masks : dict
+            The template's own per-modality masks, by modality.
+        values : dict
+            Starting ``"x"`` and ``"pos"`` of the template atoms.
+        """
+        masks = {
+            key: template.get_mask(key)
+            for key in MASK_MODALITIES
+            if template.has_modality_mask(key)
+        }
+        values = {"x": template.x, "pos": template.pos}
+
+        for noiser in self.noisers[::-1]:
+            key = noiser.key
+            if key not in values:
+                continue
+            frozen = masks.get(key)
+            value = values[key]
+            if hasattr(noiser, "encode_types"):
+                known = value if frozen is None else torch.where(frozen, value, 0)
+                value = noiser.encode_types(known)
+            if frozen is not None:
+                prior = noiser.prior.get_callable(template)()
+                select = self._expand_mask_like(frozen, value)
+                value = torch.where(select, value, prior.to(value))
+            values[key] = value
+
+        return masks, values
 
     @staticmethod
     def _expand_mask_like(mask: torch.Tensor, tensor: torch.Tensor) -> torch.Tensor:

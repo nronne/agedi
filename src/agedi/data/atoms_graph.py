@@ -43,6 +43,13 @@ NEIGHBOR_CACHE_KEYS = (
     "shift_vectors",
 )
 
+#: Per-atom modalities that can be frozen independently of each other.
+MASK_MODALITIES = ("pos", "x")
+
+#: Noiser keys that act on the same physical degrees of freedom as another
+#: modality and therefore share its mask.
+_MASK_KEY_ALIASES = {"frac": "pos"}
+
 
 def batched(
     update_keys: Optional[Sequence[str]] = None, return_batch: bool = False
@@ -1045,8 +1052,9 @@ class AtomsGraph(Data):
             self.clear_graph()
         if "frac" in self._store:
             del self["frac"]
-        if "mask" in self._store:
-            pos[self.positions_mask] = self.pos[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            pos[mask] = self.pos[mask]
         Data.pos.fset(self, pos)
 
     @property
@@ -1085,8 +1093,9 @@ class AtomsGraph(Data):
         frac %= 1
         if "frac" in self._store:
             self.clear_graph()
-        if "mask" in self._store:
-            frac[self.positions_mask] = self.frac[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            frac[mask] = self.frac[mask]
 
         self.add_batch_attr("frac", frac, type="node")
 
@@ -1157,9 +1166,113 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
-            x[self.mask] = self.x[self.mask]
+        if self.has_mask("x"):
+            mask = self.get_mask("x")
+            x[mask] = self.x[mask]
         Data.x.fset(self, x)
+
+    # ------------------------------------------------------------------
+    # Masks
+    # ------------------------------------------------------------------
+
+    @property
+    def mask(self) -> torch.Tensor:
+        """Atoms that are frozen in *every* modality.
+
+        Without per-modality masks this is simply the stored mask.  Once
+        :attr:`mask_pos` or :attr:`mask_x` is set, it is the intersection of
+        the effective masks of all modalities, so an atom whose position is
+        fixed but whose element is generated does not count as frozen.
+
+        Assigning to ``mask`` freezes the given atoms in all modalities and
+        discards any per-modality masks set before.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for frozen atoms.
+        """
+        if not any(f"mask_{key}" in self._store for key in MASK_MODALITIES):
+            if "mask" not in self._store:
+                raise AttributeError(
+                    f"'{type(self).__name__}' object has no attribute 'mask'"
+                )
+            return self._store["mask"]
+        masks = [self.get_mask(key) for key in MASK_MODALITIES]
+        return functools.reduce(torch.logical_and, masks)
+
+    @mask.setter
+    def mask(self, mask: torch.Tensor) -> None:
+        """Freeze the atoms selected by *mask* in all modalities."""
+        for key in MASK_MODALITIES:
+            name = f"mask_{key}"
+            if name in self._store:
+                del self._store[name]
+                if hasattr(self, "_slice_dict"):
+                    self._slice_dict.pop(name, None)
+                    self._inc_dict.pop(name, None)
+        self._store["mask"] = mask
+
+    @property
+    def mask_pos(self) -> torch.Tensor:
+        """Atoms whose position is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("pos")
+
+    @mask_pos.setter
+    def mask_pos(self, mask: torch.Tensor) -> None:
+        """Set which positions are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_pos", mask, type="node")
+
+    @property
+    def mask_x(self) -> torch.Tensor:
+        """Atoms whose element is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("x")
+
+    @mask_x.setter
+    def mask_x(self, mask: torch.Tensor) -> None:
+        """Set which elements are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_x", mask, type="node")
+
+    def has_modality_mask(self, key: str) -> bool:
+        """Whether *key* has its own mask, as opposed to inheriting ``mask``.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.
+
+        Returns
+        -------
+        bool
+        """
+        return f"mask_{_MASK_KEY_ALIASES.get(key, key)}" in self._store
+
+    def has_mask(self, key: str) -> bool:
+        """Whether any mask, own or inherited, applies to *key*."""
+        return self.has_modality_mask(key) or "mask" in self._store
+
+    def get_mask(self, key: str) -> torch.Tensor:
+        """Return the atom mask that applies to one modality.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.  ``"frac"``
+            shares the mask of ``"pos"``.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for atoms frozen
+            in this modality.  Falls back to the shared ``mask``, and to
+            all-``False`` when the graph carries no mask at all.
+        """
+        name = f"mask_{_MASK_KEY_ALIASES.get(key, key)}"
+        if name in self._store:
+            return self._store[name]
+        if "mask" in self._store:
+            return self._store["mask"]
+        return torch.zeros(self.x.shape[0], dtype=torch.bool, device=self.x.device)
 
     @property
     def positions_mask(self) -> torch.Tensor:
@@ -1174,7 +1287,7 @@ class AtomsGraph(Data):
 
         """
         pos_mask = torch.zeros_like(self.pos, dtype=torch.bool)
-        pos_mask[self.mask, :] = True
+        pos_mask[self.get_mask("pos"), :] = True
         return pos_mask
 
     @property
@@ -1192,6 +1305,9 @@ class AtomsGraph(Data):
     def time(self, t: torch.Tensor) -> None:
         """Set the time of the graph.
 
+        Atoms frozen in every modality carry no noise and get time zero.  An
+        atom that is still free in at least one modality keeps its time.
+
         Parameters
         ----------
         t: torch.Tensor
@@ -1202,7 +1318,7 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
+        if any(self.has_mask(key) for key in MASK_MODALITIES):
             t = self.apply_mask(t.squeeze()).unsqueeze(1)
         # self._store.t = t
         self.add_batch_attr("time", t, type="node")
@@ -1272,8 +1388,10 @@ class AtomsGraph(Data):
         self.pos = new_pos
 
 
-    def apply_mask(self, x: torch.Tensor, val: float = 0.0) -> torch.Tensor:
-        """Apply the mask to the tensor x.
+    def apply_mask(
+        self, x: torch.Tensor, val: float = 0.0, key: Optional[str] = None
+    ) -> torch.Tensor:
+        """Apply the mask to the tensor x, in place.
 
         Parameters
         ----------
@@ -1281,6 +1399,11 @@ class AtomsGraph(Data):
             The tensor to apply the mask to.
         val: float
             The value to set the masked values to.
+        key: str, optional
+            Noiser key of the modality *x* belongs to; selects the mask and
+            accepts any tensor with one row per atom.  When omitted, the mask
+            follows from the shape of *x*: :attr:`mask` for ``(n_atoms,)`` and
+            :attr:`positions_mask` for ``(n_atoms, 3)``.
 
         Returns
         -------
@@ -1288,6 +1411,12 @@ class AtomsGraph(Data):
             The tensor with the mask applied.
 
         """
+        if key is not None:
+            mask = self.get_mask(key)
+            if x.shape[0] != mask.shape[0]:
+                raise ValueError("Invalid shape for mask.")
+            x[mask] = val
+            return x
 
         if x.shape == self.mask.shape:
             x[self.mask] = val
