@@ -69,9 +69,13 @@ of each entry is :math:`0.1932\,\mu(n)`, which is MatterGen's
 :math:`0.5\,n^{1/3}` Å for MP-20.  With ``inplane``, the 2x2 block of **a** and
 **b** is treated the same way, with the mean area per atom and a square root.
 
-**Loss.**  The weights are MatterGen's: 0.1 for positions, 1 for the cell and 1
-for the elements.  MatterGen sums each loss over a structure.  AGeDi divides all
-three by the number of atoms in the batch instead, which keeps their ratios.
+**Loss.**  The default weights are the numbers MatterGen uses: 0.1 for
+positions, 1 for the cell and 1 for the elements.  They do not give MatterGen's
+balance, because the losses they multiply are defined differently.  MatterGen
+averages over the 3 coordinates and the 9 cell entries, where AGeDi sums, and
+its element loss is about 20 times smaller than AGeDi's.  Weights of 0.3, 1 and
+0.05 approximately reproduce MatterGen's balance; set them with
+``loss_scaling`` on each noiser.
 
 Differences from MatterGen
 --------------------------

@@ -49,7 +49,8 @@ class FractionalPositions(PositionsNoiser):
     prior : Distribution, optional
         Prior of the fractional coordinates.
     loss_scaling : float, optional
-        Weight of this loss.  Defaults to MatterGen's 0.1.
+        Weight of this loss.  0.3, with 1 for the cell and 0.05 for the
+        elements, approximates MatterGen's balance.
     """
 
     _key = "frac"

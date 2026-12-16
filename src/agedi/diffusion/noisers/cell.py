@@ -71,7 +71,7 @@ class Cell(Noiser):
     distribution, prior : Distribution, optional
         Distribution of the noise and of the rescaled prior.
     loss_scaling : float, optional
-        Weight of this loss.  Defaults to MatterGen's 1.0.
+        Weight of this loss.
     """
 
     _key = "cell"
@@ -274,8 +274,9 @@ class Cell(Noiser):
         """Squared error over the free matrix entries, per atom in the batch.
 
         Dividing by the number of atoms rather than graphs puts this on the
-        scale of the per-atom losses, which reproduces the relative weights of
-        MatterGen's per-structure sums.
+        scale of the per-atom losses.  MatterGen averages over the 9 entries
+        here and over xyz for positions; both are sums in AGeDi, so equal
+        weights favour the cell by a factor of 3 compared with MatterGen.
         """
         score = batch["cell_score"]
         if self.is_frozen:
