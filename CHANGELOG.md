@@ -5,6 +5,27 @@ All notable changes to AGeDi will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **GemNet-dT backbone** (``--model GemNet``), the triplets-only GemNet with
+  direct vector outputs used as denoiser by CDVAE and MatterGen.  Sums over
+  neighbours are normalised by a constant instead of the fitted scaling factors
+  of the reference implementation.
+- **CSPNet backbone** (``--model CSPNet``), the denoiser of DiffCSP.  It needs a
+  cell with non-zero volume, treats every direction as periodic, and is
+  equivariant only when atoms and cell rotate together.  For clusters in a fixed
+  box it therefore has to learn all orientations from the data.
+- Both are implemented in PyTorch and need no extra dependencies.
+- ``GraphTranslator``, a translator base class for backbones written directly in
+  PyTorch.
+
+### Changed
+- ``Representation`` stores features of any degree ``l`` in an ordered
+  dictionary (``irreps``, ``degrees``, ``rep[l]``), so that backbones producing
+  ``l >= 2`` need not be projected.  ``scalar`` and ``vector`` remain available
+  as properties for ``l = 0`` and ``l = 1``.
+
 ## [1.5.0] - 2026-08-24
 
 ### Added

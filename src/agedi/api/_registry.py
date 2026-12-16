@@ -1,6 +1,6 @@
 """Model-backend registry and builder helpers."""
 
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 
 # ---------------------------------------------------------------------------
@@ -342,6 +342,121 @@ def _painn_factory(
 register_model("PaiNN", _painn_factory)
 
 
+def _build_heads(
+    heads: Sequence[Union[str, "Noiser"]],
+    model: str,
+    positions: Callable[[], "Head"],
+    types: Callable[..., "Head"],
+) -> List["Head"]:
+    """Build the score head of every noiser in *heads*.
+
+    Parameters
+    ----------
+    heads : Sequence[str or Noiser]
+        Noiser names or instances, as passed to a model factory.
+    model : str
+        Name of the backbone, for the error message.
+    positions, types : Callable
+        Build the respective head.  *types* takes ``n_classes``.
+
+    Returns
+    -------
+    List[Head]
+        One head per entry of *heads*.
+    """
+    names = {
+        "Positions": "pos",
+        "CellPositions": "pos",
+        "ConfinedCellPositions": "pos",
+        "positions": "pos",
+        "cell_positions": "pos",
+        "confined_cell_positions": "pos",
+        "Types": "x",
+        "types": "x",
+    }
+    built = []
+    for head in heads:
+        key = names.get(head) if isinstance(head, str) else getattr(head, "_key", None)
+        if key == "pos":
+            built.append(positions())
+        elif key == "x":
+            built.append(types(n_classes=getattr(head, "n_classes", 100)))
+        else:
+            raise ValueError(f"Model '{model}' has no score head for '{head}'")
+    return built
+
+
+def _gemnet_factory(
+    cutoff: float,
+    heads: Sequence[str],
+    feature_size: int,
+    n_blocks: int,
+    head_dim: int,
+    n_rbf: int,
+) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
+    """Factory for the GemNet-dT score model backend."""
+    from agedi.models.gemnet import (
+        GemNet,
+        GemNetTranslator,
+        PositionsScore,
+        TypesScore,
+    )
+
+    representation = GemNet(
+        n_atom_basis=feature_size,
+        n_interactions=n_blocks,
+        cutoff=cutoff,
+        n_rbf=n_rbf,
+    )
+    built = _build_heads(
+        heads,
+        "GemNet",
+        positions=lambda: PositionsScore(head_dim, feature_size),
+        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+    )
+    return GemNetTranslator(), representation, built
+
+
+register_model("GemNet", _gemnet_factory)
+
+
+def _cspnet_factory(
+    cutoff: float,
+    heads: Sequence[str],
+    feature_size: int,
+    n_blocks: int,
+    head_dim: int,
+    n_rbf: int,
+) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
+    """Factory for the CSPNet score model backend.
+
+    CSPNet has no radial basis; *n_rbf* sets its number of Fourier frequencies.
+    """
+    from agedi.models.cspnet import (
+        CSPNet,
+        CSPNetTranslator,
+        PositionsScore,
+        TypesScore,
+    )
+
+    representation = CSPNet(
+        n_atom_basis=feature_size,
+        n_interactions=n_blocks,
+        n_freqs=n_rbf,
+        cutoff=cutoff,
+    )
+    built = _build_heads(
+        heads,
+        "CSPNet",
+        positions=lambda: PositionsScore(head_dim, feature_size),
+        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+    )
+    return CSPNetTranslator(), representation, built
+
+
+register_model("CSPNet", _cspnet_factory)
+
+
 def _build_regressor(
     translator: "Translator",
     representation: "Representation",
@@ -395,6 +510,12 @@ def _build_regressor(
     """
     from agedi.models.regressor import RegressorModel
     from agedi.models.schnetpack.regressor_heads import Energy, Forces
+
+    if not conservative_forces and type(representation).__name__ == "CSPNet":
+        raise ValueError(
+            "CSPNet has no vector features to predict forces from. "
+            "Use conservative_forces=True."
+        )
 
     energy_head = Energy(
         input_dim_scalar=feature_size, reference_energies=reference_energies
