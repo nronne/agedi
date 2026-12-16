@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MACE, because training on noised structures diverged without it.  The weights
   are separate per element, so model sizes should be
   compared with ``MACE.n_active_parameters()``.
+- **UMA backbone** (``--model UMA`` or ``--model UMA-frozen``, needs
+  ``fairchem-core``): Meta's pretrained universal model as a fine-tuned or frozen
+  trunk, followed by a trainable projection to ``feature_size``.  The weights are
+  downloaded by fairchem after accepting the FAIR Chemistry License on Hugging
+  Face, or read from the path in ``AGEDI_UMA_CHECKPOINT``.  AGeDi checkpoints
+  contain the trunk, so sharing them falls under that licence.  Install
+  ``fairchem-core`` in an environment of its own: it needs newer versions of torch
+  and e3nn than AGeDi is locked to and than ``agedi[mace]`` allows.  For that
+  reason there is no ``agedi[uma]`` extra.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 

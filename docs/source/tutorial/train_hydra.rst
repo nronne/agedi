@@ -43,7 +43,7 @@ default so you only need to set the values that differ from those defaults.
    # ---------------------------------------------------------------------------
    # Score-model architecture
    # ---------------------------------------------------------------------------
-   model: PaiNN          # PaiNN, GemNet, CSPNet or MACE
+   model: PaiNN          # PaiNN, GemNet, CSPNet, MACE, UMA or UMA-frozen
    cutoff: 6.0           # Neighbour-list cutoff in Å
    feature_size: 64      # Embedding / feature dimension
    n_blocks: 4           # Number of interaction blocks

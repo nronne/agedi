@@ -683,8 +683,9 @@ Core public functions
 Custom model backends
 ----------------------
 
-AGeDi ships with the ``"PaiNN"`` (SchNetPack), ``"GemNet"``, ``"CSPNet"`` and
-``"MACE"`` (``agedi[mace]``) backends.  You can register
+AGeDi ships with the ``"PaiNN"`` (SchNetPack), ``"GemNet"``, ``"CSPNet"``,
+``"MACE"`` (``agedi[mace]``), and ``"UMA"`` / ``"UMA-frozen"`` (``fairchem-core``)
+backends.  You can register
 your own GNN backbone via :func:`~agedi.functional.register_model`:
 
 .. code-block:: python

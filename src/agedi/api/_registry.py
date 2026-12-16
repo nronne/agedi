@@ -1,5 +1,6 @@
 """Model-backend registry and builder helpers."""
 
+import functools
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 
@@ -484,6 +485,67 @@ def _mace_factory(
 
 
 register_model("MACE", _mace_factory)
+
+
+def uma_factory(
+    cutoff: float,
+    heads: Sequence[str],
+    feature_size: int,
+    n_blocks: int,
+    head_dim: int,
+    n_rbf: int,
+    checkpoint: Optional[str] = None,
+    task: str = "omat",
+    trainable: bool = True,
+) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
+    """Factory for score models on the pretrained UMA trunk.
+
+    The architecture of the trunk is given by its checkpoint: *n_blocks* and
+    *n_rbf* have no effect, *cutoff* must equal that of the checkpoint, and
+    *feature_size* is the size its features are projected to.
+
+    To use another task or checkpoint, register a variant::
+
+        from functools import partial
+        register_model("UMA-oc20", partial(uma_factory, task="oc20"))
+
+    Parameters
+    ----------
+    checkpoint : str, optional
+        Path or release name of the pretrained trunk.  Defaults to the
+        environment variable ``AGEDI_UMA_CHECKPOINT``, or ``"uma-s-1p2p1"``.
+    task : str, optional
+        UMA task to use the trunk for.
+    trainable : bool, optional
+        Whether to fine-tune the trunk or keep it frozen.
+    """
+    import os
+
+    from agedi.models.uma import UMA, PositionsScore, TypesScore, UMATranslator
+
+    if checkpoint is None:
+        checkpoint = os.environ.get("AGEDI_UMA_CHECKPOINT", "uma-s-1p2p1")
+    representation = UMA.from_checkpoint(
+        checkpoint, n_atom_basis=feature_size, task=task, trainable=trainable
+    )
+    if cutoff != representation.cutoff:
+        raise ValueError(
+            f"The UMA trunk was trained with a cutoff of {representation.cutoff} Å "
+            f"and cannot be used with {cutoff} Å."
+        )
+    type_maps = [getattr(h, "_type_map", None) for h in heads]
+    built = _build_heads(
+        heads,
+        "UMA",
+        positions=lambda: PositionsScore(head_dim, feature_size),
+        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+    )
+    translator = UMATranslator(type_map=next((m for m in type_maps if m), None))
+    return translator, representation, built
+
+
+register_model("UMA", uma_factory)
+register_model("UMA-frozen", functools.partial(uma_factory, trainable=False))
 
 
 def _build_regressor(
