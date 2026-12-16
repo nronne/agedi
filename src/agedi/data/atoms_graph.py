@@ -1319,7 +1319,7 @@ class AtomsGraph(Data):
 
         """
         if any(self.has_mask(key) for key in MASK_MODALITIES):
-            t = self.apply_mask(t.squeeze()).unsqueeze(1)
+            t = self.apply_mask(t.reshape(-1).clone()).unsqueeze(1)
         # self._store.t = t
         self.add_batch_attr("time", t, type="node")
 

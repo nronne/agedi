@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `AtomsGraph.apply_mask` accepts a noiser `key`.
 
 ### Fixed
+- Frozen atoms are now at diffusion time zero during sampling, as they already
+  were in training, instead of at the current sampling time. Samples from the
+  built-in PaiNN model are unchanged, since it adds the time after message
+  passing and a frozen atom's time never reaches other atoms. It matters for
+  models that pass messages after time conditioning.
+- **The `Types` loss now weights each atom by its own noise rate.** A shape
+  mismatch multiplied the batch-average rate by the batch-average loss
+  instead. This changes the value and gradients of the loss, and with it the
+  balance against other loss terms; retrain `Types` models to benefit.
 - Sampling a `Types` model with a reduced element list (`type_map`) on a
   template no longer crashes; template elements are now converted to the
   model's element indices.

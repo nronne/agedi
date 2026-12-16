@@ -343,7 +343,9 @@ class Types(Noiser):
         losses = self.score_entropy(score, sigma, noised_types, types)
         if batch.has_modality_mask(self.key):
             losses = batch.apply_mask(losses, key=self.key)
-        loss = (dsigma * losses).mean()
+        # dsigma is (n_atoms, 1) and losses (n_atoms,): flatten, or the product
+        # broadcasts to (n_atoms, n_atoms) and loses the per-atom weighting.
+        loss = (dsigma.reshape(-1) * losses).mean()
 
         return loss
 

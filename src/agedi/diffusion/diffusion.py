@@ -1069,7 +1069,9 @@ class Diffusion:
             if save_trajectory:
                 path.append(batch.to_data_list())
 
-            batch.add_batch_attr("time", ts[i].repeat(batch.x.shape[0], 1), type="node")
+            # Through the setter, so that fully frozen atoms sit at t=0 exactly
+            # as they do in training.
+            batch.time = ts[i].repeat(batch.x.shape[0], 1)
             last_step = i == steps - 1
 
             if is_compiled:

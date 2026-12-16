@@ -237,7 +237,11 @@ class PositionsNoiser(Noiser):
 
         t = batch.time
 
+        # Frozen atoms sit at t=0, where var(t) can vanish.  They are restored
+        # after the step, but a division by zero here would reach the mobile
+        # atoms through distributions that couple a graph's atoms (zero-COM).
         sigma = torch.sqrt(self.sde.var(t))
+        sigma = torch.where(sigma > 0, sigma, torch.ones_like(sigma))
         epsilon_pred = r_score  # save raw network output before any conversion
 
         if self.prediction_type == "epsilon" and self.sampler != "ddpm":
