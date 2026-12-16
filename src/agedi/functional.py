@@ -25,6 +25,9 @@ from agedi.api import training as _training
 from agedi.api._registry import _build_type_map_from_data
 
 _PATCH_LOCK = RLock()
+# train_from_config() below replaces the module attribute, so the wrapper must
+# not look the function up there: it would find and call itself.
+_train_from_atoms = _training.train_from_atoms
 
 
 @wraps(_training.train_from_atoms)
@@ -33,7 +36,7 @@ def train_from_atoms(*args, **kwargs):
         original_load_diffusion = _training.load_diffusion
         _training.load_diffusion = load_diffusion
         try:
-            return _training.train_from_atoms(*args, **kwargs)
+            return _train_from_atoms(*args, **kwargs)
         finally:
             _training.load_diffusion = original_load_diffusion
 
