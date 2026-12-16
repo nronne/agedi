@@ -1,7 +1,6 @@
-import dataclasses
 import functools
 import warnings
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -37,6 +36,11 @@ except (ImportError, ModuleNotFoundError, TypeError) as exc:
     estimate_max_neighbors = None
     NVIDIA_CELL_LIST_IMPORT_ERROR = exc
 
+
+# Store keys of the representation tensors on a graph.  Degrees 0 and 1 keep their
+# original names; any other degree l is stored under ``repr_l{l}``.
+_REPR_KEYS = {0: "repr_scalar", 1: "repr_vector"}
+_REPR_PREFIX = "repr_l"
 
 NEIGHBOR_CACHE_KEYS = (
     "edge_index",
@@ -95,13 +99,20 @@ def batched(
     return decorator
 
 
-@dataclasses.dataclass
 class Representation:
-    """Representation class
+    """Equivariant per-node features, stored as one tensor per degree.
 
-    A simple container holding the scalar (l=0) and vector (l=1) equivariant
-    representations produced by the backbone network.  Both fields are optional
-    so that the class can also be used for partial representations.
+    A container for the features produced by a backbone network.  Features of
+    degree ``l`` have shape ``(n_nodes, n_features, 2 * l + 1)``; the number of
+    features may differ between degrees, and any subset of degrees may be
+    present.  The degrees are always kept in ascending order.
+
+    ``scalar`` (l=0) and ``vector`` (l=1) are available as properties, so a
+    backbone that only produces those never has to deal with degrees.  The
+    component order within a degree is the backbone's own convention and is not
+    converted here: e3nn, for example, orders l=1 as ``(y, z, x)``, so a
+    translator for such a backbone must permute to ``(x, y, z)`` if its
+    ``vector`` is to be read as Cartesian.
 
     Registered as a ``torch.utils._pytree`` node so that ``torch.compile``
     can traverse instances transparently without introducing graph breaks.
@@ -110,19 +121,104 @@ class Representation:
     ----------
     scalar: Optional[torch.Tensor]
         Per-node scalar features of shape ``(n_nodes, n_features, 1)``.
-        Default is ``None``.
+        Shorthand for degree 0.  Default is ``None``.
     vector: Optional[torch.Tensor]
         Per-node vector features of shape ``(n_nodes, n_features, 3)``.
-        Default is ``None``.
+        Shorthand for degree 1.  Default is ``None``.
+    irreps: Optional[Mapping[int, torch.Tensor]]
+        Features keyed by degree, for any ``l >= 0``.  A degree may not be
+        given both here and through ``scalar`` / ``vector``.
     """
 
-    scalar: Optional[torch.Tensor] = None
-    vector: Optional[torch.Tensor] = None
+    def __init__(
+        self,
+        scalar: Optional[torch.Tensor] = None,
+        vector: Optional[torch.Tensor] = None,
+        irreps: Optional[Mapping[int, torch.Tensor]] = None,
+    ) -> None:
+        """Collect the given features into a degree-ordered dictionary."""
+        features = dict(irreps) if irreps is not None else {}
+        for degree, value in ((0, scalar), (1, vector)):
+            if value is None:
+                continue
+            if degree in features:
+                raise ValueError(f"Degree {degree} was given twice.")
+            features[degree] = value
 
-    def to_tensor(self, n_graphs: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Serialise scalar and vector tensors into a single flat representation.
+        self._irreps: Dict[int, torch.Tensor] = {}
+        for degree in sorted(features):
+            self[degree] = features[degree]
 
-        Concatenates ``scalar`` and ``vector`` (when present) along the feature
+    @property
+    def irreps(self) -> Dict[int, torch.Tensor]:
+        """A copy of the features keyed by degree, in ascending order."""
+        return dict(self._irreps)
+
+    @property
+    def degrees(self) -> Tuple[int, ...]:
+        """The degrees present, in ascending order."""
+        return tuple(self._irreps)
+
+    def __contains__(self, degree: int) -> bool:
+        """Whether features of *degree* are present."""
+        return degree in self._irreps
+
+    def __getitem__(self, degree: int) -> torch.Tensor:
+        """Return the features of *degree*, raising ``KeyError`` if absent."""
+        return self._irreps[degree]
+
+    def __setitem__(self, degree: int, value: torch.Tensor) -> None:
+        """Set the features of *degree*, checking the size of the last axis."""
+        if degree < 0:
+            raise ValueError(f"Degree must be non-negative, got {degree}.")
+        if value.shape[-1] != 2 * degree + 1:
+            raise ValueError(
+                f"Features of degree {degree} must have {2 * degree + 1} components "
+                f"in the last dimension, got shape {tuple(value.shape)}."
+            )
+        is_new = degree not in self._irreps
+        self._irreps[degree] = value
+        if is_new:
+            self._irreps = {d: self._irreps[d] for d in sorted(self._irreps)}
+
+    def _set_or_remove(self, degree: int, value: Optional[torch.Tensor]) -> None:
+        """Set the features of *degree*, or drop the degree when ``None``."""
+        if value is None:
+            self._irreps.pop(degree, None)
+        else:
+            self[degree] = value
+
+    @property
+    def scalar(self) -> Optional[torch.Tensor]:
+        """The l=0 features ``(n_nodes, n_features, 1)``, or ``None``."""
+        return self._irreps.get(0)
+
+    @scalar.setter
+    def scalar(self, value: Optional[torch.Tensor]) -> None:
+        """Set the l=0 features."""
+        self._set_or_remove(0, value)
+
+    @property
+    def vector(self) -> Optional[torch.Tensor]:
+        """The l=1 features ``(n_nodes, n_features, 3)``, or ``None``."""
+        return self._irreps.get(1)
+
+    @vector.setter
+    def vector(self, value: Optional[torch.Tensor]) -> None:
+        """Set the l=1 features."""
+        self._set_or_remove(1, value)
+
+    def __repr__(self) -> str:
+        """Show the shape stored for every degree."""
+        shapes = ", ".join(f"{d}: {tuple(v.shape)}" for d, v in self._irreps.items())
+        return f"{type(self).__name__}({{{shapes}}})"
+
+    def to_tensor(
+        self, n_graphs: int
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Serialise all degrees into a single flat representation.
+
+        Concatenates the features of every degree present along the feature
         dimension.  Returns the concatenated tensor together with per-graph
         slice boundaries and degree values so that
         :meth:`from_tensor` can reconstruct the original fields.
@@ -143,26 +239,12 @@ class Representation:
         ls: torch.Tensor
             Degree values of shape ``(n_graphs, n_parts)``.
         """
-        tensors_ordered = []
-        if self.scalar is not None:
-            tensors_ordered.append((0, self.scalar))
-        if self.vector is not None:
-            tensors_ordered.append((1, self.vector))
+        flat = [value.flatten(start_dim=1) for value in self._irreps.values()]
+        sizes = [0] + [f.shape[1] for f in flat]
 
-        nodes = tensors_ordered[0][1].shape[0]
-        flat = []
-        slices = [0]
-        ls = []
-        for degree, value in tensors_ordered:
-            ls.append(degree)
-            flat.append(value.reshape(nodes, -1))
-            slices.append(flat[-1].shape[1])
-
-        slices = torch.cumsum(torch.tensor(slices, dtype=int), dim=0).repeat(
-            n_graphs, 1
-        )
         tensor = torch.cat(flat, dim=1)
-        ls = torch.tensor(ls, dtype=int).repeat(n_graphs, 1)
+        slices = torch.cumsum(torch.tensor(sizes, dtype=int), dim=0).repeat(n_graphs, 1)
+        ls = torch.tensor(self.degrees, dtype=int).repeat(n_graphs, 1)
 
         return tensor, slices, ls
 
@@ -185,30 +267,35 @@ class Representation:
         -------
         Representation
         """
-        n_nodes = tensor.shape[0]
-        slices = slices[0]
-        degrees = ls[0]
-
-        scalar = None
-        vector = None
-        for i, degree in enumerate(degrees):
-            t = tensor[:, slices[i].item() : slices[i + 1].item()].reshape(
-                n_nodes, -1, 2 * degree.item() + 1
+        bounds = slices[0].tolist()
+        irreps = {}
+        for i, degree in enumerate(ls[0].tolist()):
+            part = tensor[:, bounds[i] : bounds[i + 1]]
+            n_components = 2 * degree + 1
+            irreps[degree] = part.reshape(
+                tensor.shape[0], part.shape[1] // n_components, n_components
             )
-            if degree.item() == 0:
-                scalar = t
-            elif degree.item() == 1:
-                vector = t
+        return cls(irreps=irreps)
 
-        return cls(scalar=scalar, vector=vector)
+
+def _unflatten_representation(values, degrees) -> Representation:
+    """Rebuild a Representation from pytree leaves, without shape validation.
+
+    Pytree transforms may temporarily replace the tensors by arbitrary objects,
+    so the leaves must not be inspected here.
+    """
+    rep = Representation()
+    rep._irreps = dict(zip(degrees, values))
+    return rep
 
 
 # Register Representation as a transparent pytree node so that torch.compile
-# can traverse instances without introducing graph breaks.
+# can traverse instances without introducing graph breaks.  The degrees are
+# static context: they are part of the tree structure, not of its leaves.
 torch.utils._pytree.register_pytree_node(
     Representation,
-    lambda rep: ([rep.scalar, rep.vector], None),
-    lambda fields, _ctx: Representation(scalar=fields[0], vector=fields[1]),
+    lambda rep: (list(rep._irreps.values()), rep.degrees),
+    _unflatten_representation,
 )
 
 
@@ -1216,9 +1303,11 @@ class AtomsGraph(Data):
         representation: Optional[Representation]
             The representation of the graph, or ``None`` if not set.
         """
-        if "repr_scalar" in self._store:
-            vector = self._store.get("repr_vector", None)
-            return Representation(scalar=self.repr_scalar, vector=vector)
+        irreps = {
+            degree: self._store[key] for degree, key in self._representation_keys()
+        }
+        if irreps:
+            return Representation(irreps=irreps)
         # Legacy format stored by earlier versions of this code.
         if "repr" in self._store:
             return Representation.from_tensor(self.repr, self.repr_slices, self.repr_ls)
@@ -1238,9 +1327,26 @@ class AtomsGraph(Data):
         None
 
         """
-        self.add_batch_attr("repr_scalar", representation.scalar, type="node")
-        if representation.vector is not None:
-            self.add_batch_attr("repr_vector", representation.vector, type="node")
+        # Drop degrees the new representation does not have, so that nothing from
+        # a previously stored one survives.
+        for degree, key in self._representation_keys():
+            if degree not in representation:
+                del self._store[key]
+                if hasattr(self, "_slice_dict"):
+                    self._slice_dict.pop(key, None)
+                    self._inc_dict.pop(key, None)
+
+        for degree, value in representation.irreps.items():
+            key = _REPR_KEYS.get(degree, f"{_REPR_PREFIX}{degree}")
+            self.add_batch_attr(key, value, type="node")
+
+    def _representation_keys(self) -> List[Tuple[int, str]]:
+        """Return ``(degree, store key)`` of the stored representation tensors."""
+        found = [(d, key) for d, key in _REPR_KEYS.items() if key in self._store]
+        for key in self._store.keys():
+            if key.startswith(_REPR_PREFIX) and key[len(_REPR_PREFIX) :].isdigit():
+                found.append((int(key[len(_REPR_PREFIX) :]), key))
+        return found
 
     def wrap_positions(self, atom_mask: Optional[torch.Tensor] = None) -> None:
         """Wrap the positions of the atoms to the unit cell.
