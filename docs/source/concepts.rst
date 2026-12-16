@@ -48,14 +48,21 @@ distribution baked in.  Choose based on the physics of your system:
      - :class:`~agedi.diffusion.distributions.UniformCellConfined`
      - :class:`~agedi.diffusion.distributions.TruncatedNormal`
      - Surface overlayer/adsorbate
+   * - :class:`~agedi.diffusion.noisers.FractionalPositions` / ``"FractionalPositions"``
+     - Uniform on the unit torus
+     - Wrapped normal
+     - Crystals with a generated cell
 
 The **prior** is the distribution used to initialise atomic positions at the
 start of the reverse (sampling) process.  The **distribution** is the noise
 kernel applied during the forward (training) process.  The SDE can still be
-chosen freely on all three classes (default: Variance-Exploding, ``"ve"``).
+chosen freely on the first three classes (default: Variance-Exploding, ``"ve"``);
+``FractionalPositions`` has its own.
 
 Discrete atom types can be diffused by adding a
 :class:`~agedi.diffusion.noisers.Types` to the noiser list.
+
+The unit cell can be diffused as well, see :doc:`variable_cell`.
 
 Sampling semantics
 ------------------
@@ -65,10 +72,53 @@ During sampling, required defaults depend on enabled noisers:
 - ``n_atoms`` can come from explicit input, ``atomic_numbers``, or ``formula``
 - ``atomic_numbers`` are needed if type noising is not enabled and formula is not provided
 - ``positions`` are needed if position noising is not enabled
-- ``cell`` is needed unless a template provides it
+- ``cell`` is needed unless a template provides it or the model generates it
 
 If a template is provided, generated atoms are appended to template atoms and
 template atoms are masked as fixed.
+
+Per-modality masks
+------------------
+
+``graph.mask`` freezes an atom completely.  Positions and elements can also be
+frozen separately:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Field
+     - Freezes
+     - Training option (applies to ``FixAtoms`` atoms)
+   * - ``mask``
+     - Position and element
+     - ``--mask MaskFixed``
+   * - ``mask_pos``
+     - Position only; the element is diffused
+     - ``--mask MaskFixedPositions``
+   * - ``mask_x``
+     - Element only; the position is diffused
+     - ``--mask MaskFixedTypes``
+
+A modality without its own mask uses ``mask``.  Assigning ``mask`` resets both
+per-modality masks.  Once either is set, reading ``mask`` returns the atoms
+frozen in *every* modality, and only those get diffusion time zero in training.
+
+When sampling, template atoms are frozen completely unless the template carries
+its own masks.  To keep a slab in place while generating its elements:
+
+.. code-block:: python
+
+   template = AtomsGraph.from_atoms(slab)
+   template.mask_x = torch.zeros(len(slab), dtype=torch.bool)
+   structures = sample(diffusion, n_samples=8, n_atoms=2, template=template)
+
+.. note::
+
+   With the shared ``mask``, the elements of frozen atoms still have a small
+   chance (about 1 % with the default schedule) of being masked out in a
+   training step.  This is unchanged from earlier releases.  An explicit
+   ``mask_x`` freezes elements strictly.
 
 Inpainting
 ----------

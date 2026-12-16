@@ -41,7 +41,9 @@ def create_dataset(
     val_split : Union[float, int], optional
         Fraction or absolute number of samples for the validation split.
     mask : str, optional
-        Atom-mask method (e.g. ``"MaskFixed"`` or ``"none"``).
+        Atom-mask method: ``"MaskFixed"``, ``"MaskFixedPositions"``,
+        ``"MaskFixedTypes"`` or ``"none"``.  See
+        :meth:`~agedi.data.Dataset.add_atoms_data`.
     confinement : Tuple[float, float], optional
         Z-axis confinement bounds ``(z_min, z_max)``.
     conditioning : str, optional
@@ -78,6 +80,10 @@ def create_dataset(
             raise ValueError(f"repeat must be at least 2, got {repeat}")
 
         property_kinds = {"mask": "node"}
+        if mask == "MaskFixedPositions":
+            property_kinds["mask_pos"] = "node"
+        elif mask == "MaskFixedTypes":
+            property_kinds["mask_x"] = "node"
         if confinement is not None:
             property_kinds["confinement"] = "none"
         if conditioning != "none":

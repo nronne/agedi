@@ -32,6 +32,11 @@ class Noiser(ABC, torch.nn.Module):
     """
 
     _key: str
+    #: ``True`` when the network output has one fixed meaning, so that the
+    #: ``prediction_type``, ``sampler`` and ``loss_weighting`` settings of
+    #: :func:`~agedi.functional.create_diffusion` must not be applied.
+    fixed_parameterization: ClassVar[bool] = False
+
     _registry: ClassVar[Dict[str, "Callable[..., Noiser]"]] = {}  # type: ignore[name-defined]
 
     def __init__(

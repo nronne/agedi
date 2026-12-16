@@ -13,6 +13,7 @@ structure generators from ASE datasets.
    overview
    installation
    concepts
+   variable_cell
    tutorial/tutorial
    troubleshooting
    references

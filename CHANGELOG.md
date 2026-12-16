@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Per-modality masks** — `AtomsGraph.mask_pos` and `AtomsGraph.mask_x` freeze
+  positions and elements independently, so an atom can have a fixed position
+  and a generated element, or the reverse. `mask` still freezes both, with
+  results identical to 1.5.0.
+  - `--mask MaskFixedPositions` and `--mask MaskFixedTypes` apply them to
+    `FixAtoms` atoms in training.
+  - Templates that carry their own `mask_pos` / `mask_x` have the free part of
+    their atoms generated during sampling.
+  - `AtomsGraph.apply_mask` accepts a noiser `key`.
+- **Joint diffusion of cell, positions and elements**, following MatterGen
+  (Zeni et al., Nature 2025). Train with
+  `--noisers FractionalPositions,Cell,Types`.
+  - `FractionalPositions` diffuses fractional coordinates with a wrapped
+    normal on the unit torus.
+  - `Cell` diffuses the symmetric form of the cell. `--cell_dof` selects all
+    six components (`full`), a and b of 2D materials (`inplane`) or none
+    (`frozen`).
+  - `FractionalPositionsScore` and `CellScore` heads for PaiNN, and
+    `NormalizedPaiNN`, used only when the cell is generated.
+  - `n_atoms` accepts one size per structure, or `"train"` to draw sizes from
+    the training data (`agedi sample -a train`).
+  - Differences from MatterGen are listed in the documentation.
 - **GemNet-dT backbone** (``--model GemNet``), the triplets-only GemNet with
   direct vector outputs used as denoiser by CDVAE and MatterGen.  Sums over
   neighbours are normalised by a constant instead of the fitted scaling factors
@@ -52,6 +74,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dictionary (``irreps``, ``degrees``, ``rep[l]``), so that backbones producing
   ``l >= 2`` need not be projected.  ``scalar`` and ``vector`` remain available
   as properties for ``l = 0`` and ``l = 1``.
+
+### Fixed
+- Frozen atoms are now at diffusion time zero during sampling, as they already
+  were in training, instead of at the current sampling time. Samples from the
+  built-in PaiNN model are unchanged, since it adds the time after message
+  passing and a frozen atom's time never reaches other atoms. It matters for
+  models that pass messages after time conditioning.
+- **The `Types` loss now weights each atom by its own noise rate.** A shape
+  mismatch multiplied the batch-average rate by the batch-average loss
+  instead. This changes the value and gradients of the loss, and with it the
+  balance against other loss terms; retrain `Types` models to benefit.
+- Sampling a `Types` model with a reduced element list (`type_map`) on a
+  template no longer crashes; template elements are now converted to the
+  model's element indices.
+- `train_from_config` and `agedi train config.yaml` no longer fail with a
+  `RecursionError`.
+- Structures with more neighbours than the neighbour list allows no longer
+  raise `NeighborOverflowError`. They get a smaller neighbour radius, with a
+  warning. Results of structures within the limit are unchanged.
+- Passing an ASE `Atoms` template without `confinement` no longer raises an
+  `IndexError`.
 
 ## [1.5.0] - 2026-08-24
 

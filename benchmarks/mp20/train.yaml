@@ -1,0 +1,22 @@
+# Training configuration for the MP-20 benchmark.  Not tuned yet.
+data_path: data/train.extxyz
+
+model: PaiNN
+cutoff: 7.0
+feature_size: 256
+n_blocks: 5
+n_rbf: 30
+
+noisers:
+  - FractionalPositions
+  - Cell
+  - Types
+cell_dof: full
+
+batch_size: 512
+train_split: 0.95
+val_split: 0.05
+lr: 0.0001
+epochs: 900
+gradient_clip_val: 10.0
+log_dir: logs

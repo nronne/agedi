@@ -130,7 +130,9 @@ class SDENoiser(Noiser, ABC):
 
         w = self.distribution.get_callable(batch)
         batch[self.key] = self.sde.transition_kernel(z, t, w)
-        batch[self.key + "_noise"] = batch.apply_mask(self.sde.noise(z, batch[self.key], t))
+        batch[self.key + "_noise"] = batch.apply_mask(
+            self.sde.noise(z, batch[self.key], t), key=self.key
+        )
 
         return batch
 

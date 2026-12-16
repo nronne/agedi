@@ -3,6 +3,8 @@
 import functools
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+import numpy as np
+
 
 # ---------------------------------------------------------------------------
 # Model backend registry
@@ -101,6 +103,49 @@ def _build_type_map_from_data(data: Sequence["Atoms"]) -> List[int]:
     return [0] + sorted(unique_z)
 
 
+def _cell_kwargs_from_data(data: Sequence["Atoms"], dof: str) -> Dict:
+    """Arguments of a :class:`~agedi.diffusion.noisers.Cell` noiser for *data*.
+
+    Measures the mean volume per atom or, for ``dof="inplane"``, the mean area
+    per atom and the mean length of c.
+
+    Parameters
+    ----------
+    data : Sequence[Atoms]
+        Training structures.
+    dof : str
+        One of ``"full"``, ``"inplane"`` and ``"frozen"``.
+
+    Returns
+    -------
+    dict
+        Keyword arguments for :class:`~agedi.diffusion.noisers.Cell`.
+    """
+    import torch
+
+    from agedi.utils.lattice import check_cell_dof, check_inplane_cell
+
+    check_cell_dof(dof)
+    if dof == "frozen":
+        return {"dof": dof}
+
+    cells = np.stack([np.asarray(atoms.cell) for atoms in data])
+    n_atoms = np.array([len(atoms) for atoms in data])
+    if (np.abs(np.linalg.det(cells)) < 1e-6).any():
+        raise ValueError(f"cell_dof='{dof}' needs a unit cell for every structure.")
+    if dof == "full":
+        extent = np.abs(np.linalg.det(cells)) / n_atoms
+        return {"dof": dof, "extent_per_atom": float(extent.mean())}
+
+    check_inplane_cell(torch.from_numpy(cells))
+    area = np.abs(np.linalg.det(cells[:, :2, :2])) / n_atoms
+    return {
+        "dof": dof,
+        "extent_per_atom": float(area.mean()),
+        "height": float(np.abs(cells[:, 2, 2]).mean()),
+    }
+
+
 def _build_noisers(
     noisers: Sequence[Union[str, "Noiser"]],
     sde: Union[str, "SDE", None] = None,
@@ -108,6 +153,7 @@ def _build_noisers(
     prediction_type: str = "score",
     sampler: str = "em",
     loss_weighting: str = "uniform",
+    cell_kwargs: Optional[Dict] = None,
 ) -> List["Noiser"]:
     """Build a list of Noiser objects from a sequence of noiser names or objects.
 
@@ -128,6 +174,10 @@ def _build_noisers(
           :class:`~agedi.diffusion.noisers.ConfinedCellPositions`
           (UniformCellConfined prior + TruncatedNormal distribution, for
           Z-confined surfaces/porous materials).
+        * ``"FractionalPositions"`` –
+          :class:`~agedi.diffusion.noisers.FractionalPositions`
+          (fractional coordinates on the unit torus, for variable cells).
+        * ``"Cell"`` – :class:`~agedi.diffusion.noisers.Cell`.
         * ``"Types"`` – :class:`~agedi.diffusion.noisers.Types`.
 
     sde : str or SDE, optional
@@ -139,6 +189,9 @@ def _build_noisers(
         the :class:`~agedi.diffusion.noisers.Types` noiser when building it
         from a string identifier.  Ignored for all other noiser types and for
         already-instantiated noiser objects.
+    cell_kwargs : dict, optional
+        Arguments for a :class:`~agedi.diffusion.noisers.Cell` noiser built
+        from its name, e.g. from :func:`_cell_kwargs_from_data`.
 
     Returns
     -------
@@ -154,7 +207,7 @@ def _build_noisers(
             # Apply prediction_type / sampler / loss_weighting to pre-instantiated
             # noisers so that create_diffusion's settings are consistently honoured
             # regardless of whether noisers were passed as strings or objects.
-            if hasattr(noiser, "prediction_type"):
+            if hasattr(noiser, "prediction_type") and not noiser.fixed_parameterization:
                 if loss_weighting not in ("uniform", "min_snr"):
                     raise ValueError(
                         f"loss_weighting must be 'uniform' or 'min_snr', got {loss_weighting!r}"
@@ -182,6 +235,12 @@ def _build_noisers(
             )
         if noiser in ("Types", "types") and type_map is not None:
             noiser_list.append(Types(type_map=type_map))
+        elif noiser in ("Cell", "cell"):
+            noiser_list.append(Noiser._registry[noiser](cell_kwargs=cell_kwargs))
+        elif noiser in ("FractionalPositions", "fractional_positions") and sde == "ve":
+            # The shared alias means the SDE suited to Cartesian positions;
+            # this noiser's own VE default is the one for the unit torus.
+            noiser_list.append(Noiser._registry[noiser]())
         else:
             noiser_list.append(Noiser._registry[noiser](sde=resolved_sde, prediction_type=prediction_type, sampler=sampler, loss_weighting=loss_weighting))
 
@@ -246,7 +305,8 @@ def _build_score_components(
     cutoff : float
         Cutoff radius (Å) for the neighbour list.
     heads : Sequence[str]
-        Names of score heads to build (``"positions"``, ``"types"``).
+        Names of score heads to build (``"positions"``, ``"types"``), or the
+        noisers to build them for.
     feature_size : int
         Embedding/feature dimension for the backbone.
     n_blocks : int
@@ -290,6 +350,9 @@ def _painn_factory(
     """Factory for the SchNetPack PaiNN score model backend."""
     import schnetpack as spk
     from agedi.models.schnetpack import (
+        CellScore,
+        FractionalPositionsScore,
+        NormalizedPaiNN,
         PositionsScore,
         TypesScore,
         SchNetPackTranslator,
@@ -298,7 +361,14 @@ def _painn_factory(
     translator = SchNetPackTranslator(
         input_modules=[spk.atomistic.PairwiseDistances()]
     )
-    representation = spk.representation.PaiNN(
+    # Diffusing the cell visits very dense structures, which need normalised
+    # features.  Other models keep the plain network.
+    painn = spk.representation.PaiNN
+    for head in heads:
+        is_cell = getattr(head, "_key", head) in ("cell", "Cell")
+        if is_cell and not getattr(head, "is_frozen", False):
+            painn = NormalizedPaiNN
+    representation = painn(
         n_atom_basis=feature_size,
         n_interactions=n_blocks,
         radial_basis=spk.nn.GaussianRBF(n_rbf=n_rbf, cutoff=cutoff),
@@ -329,6 +399,33 @@ def _painn_factory(
                     PositionsScore(
                         input_dim_scalar=head_dim,
                         input_dim_vector=feature_size,
+                    )
+                )
+            case "FractionalPositions" | "fractional_positions":
+                h.append(
+                    FractionalPositionsScore(
+                        input_dim_scalar=head_dim,
+                        input_dim_vector=feature_size,
+                    )
+                )
+            case "Cell" | "cell":
+                h.append(
+                    CellScore(input_dim_scalar=head_dim, cutoff=cutoff, n_rbf=n_rbf)
+                )
+            case _ if hasattr(head, "_key") and head._key == "frac":
+                h.append(
+                    FractionalPositionsScore(
+                        input_dim_scalar=head_dim,
+                        input_dim_vector=feature_size,
+                    )
+                )
+            case _ if hasattr(head, "_key") and head._key == "cell":
+                h.append(
+                    CellScore(
+                        input_dim_scalar=head_dim,
+                        dof=getattr(head, "dof", "full"),
+                        cutoff=cutoff,
+                        n_rbf=n_rbf,
                     )
                 )
             case _ if hasattr(head, "_key") and head._key == "x":

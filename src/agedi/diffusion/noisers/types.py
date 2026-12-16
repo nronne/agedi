@@ -191,6 +191,35 @@ class Types(Noiser):
             hparams["type_map"] = self._type_map
         return hparams
 
+    def encode_types(self, numbers: torch.Tensor) -> torch.Tensor:
+        """Convert atomic numbers to the indices this noiser diffuses over.
+
+        Parameters
+        ----------
+        numbers : torch.Tensor
+            Atomic numbers.
+
+        Returns
+        -------
+        torch.Tensor
+            Compact indices when a ``type_map`` is configured, otherwise
+            *numbers* unchanged.
+
+        Raises
+        ------
+        ValueError
+            If an element is not part of the ``type_map``.
+        """
+        if self._type_map is None:
+            return numbers
+        unknown = sorted(set(numbers.unique().tolist()) - set(self._type_map))
+        if unknown:
+            raise ValueError(
+                f"Atomic numbers {unknown} are not in the type_map "
+                f"{self._type_map} this model was trained with."
+            )
+        return self._atomic_to_compact.to(numbers.device)[numbers]
+
     def _noise(self, batch: AtomsGraph) -> AtomsGraph:
         """Noises the attribute of the atomistic structure.
 
@@ -215,6 +244,11 @@ class Types(Noiser):
         sigma = self.noise_schedule.total_noise(time)
         types = batch[self.key]
         noised_types = self.sample_transition(types, sigma.reshape(-1))
+        if batch.has_modality_mask(self.key):
+            # Only with an explicit element mask: under the shared ``mask``,
+            # frozen atoms sit at t=0 and keep the schedule's small residual
+            # absorption probability, as in earlier releases.
+            noised_types = torch.where(batch.get_mask(self.key), types, noised_types)
 
         batch[self.key + "_noise"] = noised_types - types
         batch[self.key] = noised_types
@@ -268,6 +302,9 @@ class Types(Noiser):
             rev_rate = delta_t * dsigma * self.reverse_rate(types, score)
             new_types = self.sample_rate(dist, types, rev_rate)
 
+        if batch.has_modality_mask(self.key):
+            new_types = torch.where(batch.get_mask(self.key), types, new_types)
+
         batch[self.key] = new_types
 
         if last and self._type_map is not None:
@@ -304,7 +341,11 @@ class Types(Noiser):
         dsigma = self.noise_schedule.rate_noise(time)
 
         losses = self.score_entropy(score, sigma, noised_types, types)
-        loss = (dsigma * losses).mean()
+        if batch.has_modality_mask(self.key):
+            losses = batch.apply_mask(losses, key=self.key)
+        # dsigma is (n_atoms, 1) and losses (n_atoms,): flatten, or the product
+        # broadcasts to (n_atoms, n_atoms) and loses the per-atom weighting.
+        loss = (dsigma.reshape(-1) * losses).mean()
 
         return loss
 

@@ -194,7 +194,9 @@ class PositionsNoiser(Noiser):
 
         w = self.distribution.get_callable(batch)
         setattr(batch, self.key, self.sde.transition_kernel(r, t, w))
-        batch[self.key + "_noise"] = batch.apply_mask(self.sde.noise(r, batch.pos, t))
+        batch[self.key + "_noise"] = batch.apply_mask(
+            self.sde.noise(r, batch.pos, t), key=self.key
+        )
 
         return batch
 
@@ -235,7 +237,11 @@ class PositionsNoiser(Noiser):
 
         t = batch.time
 
+        # Frozen atoms sit at t=0, where var(t) can vanish.  They are restored
+        # after the step, but a division by zero here would reach the mobile
+        # atoms through distributions that couple a graph's atoms (zero-COM).
         sigma = torch.sqrt(self.sde.var(t))
+        sigma = torch.where(sigma > 0, sigma, torch.ones_like(sigma))
         epsilon_pred = r_score  # save raw network output before any conversion
 
         if self.prediction_type == "epsilon" and self.sampler != "ddpm":
@@ -271,7 +277,7 @@ class PositionsNoiser(Noiser):
             )
         if batch.confinement is not None:
             confinement = batch.confinement[batch.batch]  # (n_atoms, 2)
-            mobile = ~batch.mask
+            mobile = ~batch.get_mask(self.key)
             new_pos = new_pos.clone()
             # Clamp on the full-size tensor then apply only to mobile atoms via
             # torch.where.  Avoids boolean-indexed clamp (variable-size tensor)
@@ -319,7 +325,7 @@ class PositionsNoiser(Noiser):
 
         var = self.sde.var(t)
 
-        r_score = batch.apply_mask(r_score)
+        r_score = batch.apply_mask(r_score, key=self.key)
         # r_noise = self.periodic_distance(batch.pos, r_noise, batch.cell, batch.batch)
 
         if self.loss_weighting == "min_snr":

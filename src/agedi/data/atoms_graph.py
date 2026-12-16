@@ -10,7 +10,11 @@ from matscipy.neighbours import neighbour_list as matscipy_neighbour_list
 from torch_geometric.data import Batch, Data
 
 try:
+    from nvalchemiops.neighbors.neighbor_utils import NeighborOverflowError
     from nvalchemiops.torch.neighbors import neighbor_list as nvidia_neighbor_list
+    from nvalchemiops.torch.neighbors.neighbor_utils import (
+        estimate_max_neighbors as _default_max_neighbors,
+    )
     NVIDIA_NEIGHBOR_IMPORT_ERROR = None
 except (ImportError, ModuleNotFoundError, TypeError) as exc:
     nvidia_neighbor_list = None
@@ -46,6 +50,13 @@ NEIGHBOR_CACHE_KEYS = (
     "edge_index",
     "shift_vectors",
 )
+
+#: Per-atom modalities that can be frozen independently of each other.
+MASK_MODALITIES = ("pos", "x")
+
+#: Noiser keys that act on the same physical degrees of freedom as another
+#: modality and therefore share its mask.
+_MASK_KEY_ALIASES = {"frac": "pos"}
 
 
 def batched(
@@ -1024,7 +1035,18 @@ class AtomsGraph(Data):
             if batch_idx is not None:
                 kwargs["batch_idx"] = batch_idx
 
-            edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            # A collapsed cell has too many periodic images to even count the
+            # neighbours at the full cutoff.
+            if (AtomsGraph._collapse_scale(cell, cutoff, pbc) > 1).any():
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
+            try:
+                edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            except NeighborOverflowError:
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
             edge_index = edge_index.to(torch.long)
             if batch_idx is None:
                 shift_vectors = torch.einsum(
@@ -1037,6 +1059,83 @@ class AtomsGraph(Data):
                     "ni,nij->nj", shifts.to(edge_cells.dtype), edge_cells
                 )
 
+        return edge_index, shift_vectors
+
+    @staticmethod
+    def _collapse_scale(
+        cell: torch.Tensor, cutoff: float, pbc: torch.Tensor, max_images: int = 20
+    ) -> torch.Tensor:
+        """Factor by which the cutoff exceeds *max_images* cell heights.
+
+        Returns one value per cell, 1 for all but nearly collapsed cells.
+        """
+        cells = cell.view(-1, 3, 3)
+        normals = torch.linalg.cross(cells[:, [1, 2, 0]], cells[:, [2, 0, 1]], dim=-1)
+        volume = torch.linalg.det(cells).abs().unsqueeze(1)
+        heights = volume / normals.norm(dim=-1).clamp(min=1e-12)
+        heights = heights.masked_fill(~pbc.view(-1, 3), float("inf"))
+        smallest = heights.amin(dim=1).clamp(min=1e-6)
+        return (cutoff / (max_images * smallest)).clamp(min=1.0)
+
+    @staticmethod
+    def _make_dense_graph(
+        positions: torch.Tensor,
+        cell: torch.Tensor,
+        cutoff: float,
+        pbc: torch.Tensor,
+        batch_idx: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Create edges when some structures have too many neighbours.
+
+        Diffusion of the cell passes through very small cells, in which the
+        number of neighbours within the cutoff is practically unbounded.
+        Structures above the limit get a smaller neighbour radius, just small
+        enough that they fit; all other structures keep the full cutoff.
+
+        Parameters and return values are those of :meth:`make_graph`.
+        """
+        warnings.warn(
+            "Some structures have more neighbours than the neighbour list "
+            "allows; using a smaller neighbour radius for them. This is "
+            "expected occasionally when the cell is diffused, and otherwise "
+            "means that structures are unphysically dense.",
+            stacklevel=2,
+        )
+        cells = cell.view(-1, 3, 3)
+        if batch_idx is None:
+            batch_idx = torch.zeros(
+                len(positions), dtype=torch.int32, device=positions.device
+            )
+        index = batch_idx.to(torch.long)
+        limit = _default_max_neighbors(cutoff)
+
+        # Enlarging a structure at constant cutoff is the same as shrinking
+        # its cutoff, and lets all structures share one neighbour list.
+        scale = AtomsGraph._collapse_scale(cell, cutoff, pbc).to(cell.dtype)
+        while True:
+            matrix, count, shifts = nvidia_neighbor_list(
+                positions=positions * scale[index].unsqueeze(1),
+                cutoff=cutoff,
+                cell=cells * scale.view(-1, 1, 1),
+                pbc=pbc.view(-1, 3),
+                batch_idx=batch_idx,
+                max_neighbors=limit,
+                return_neighbor_list=False,
+            )
+            excess = torch.zeros_like(scale).scatter_reduce(
+                0, index, count.to(scale.dtype) / limit, reduce="amax"
+            )
+            if (excess <= 1).all():
+                break
+            growth = excess.pow(1 / 3).clamp(min=1.05)
+            scale = torch.where(excess > 1, scale * growth, scale)
+
+        used = torch.arange(matrix.shape[1], device=count.device) < count.view(-1, 1)
+        source = torch.where(used)[0]
+        edge_index = torch.stack([source, matrix[used].to(torch.long)])
+        shift_vectors = torch.einsum(
+            "ni,nij->nj", shifts[used].to(cells.dtype), cells[index[source]]
+        )
         return edge_index, shift_vectors
 
     def clear_graph(self) -> None:
@@ -1130,8 +1229,9 @@ class AtomsGraph(Data):
             self.clear_graph()
         if "frac" in self._store:
             del self["frac"]
-        if "mask" in self._store:
-            pos[self.positions_mask] = self.pos[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            pos[mask] = self.pos[mask]
         Data.pos.fset(self, pos)
 
     @property
@@ -1170,8 +1270,9 @@ class AtomsGraph(Data):
         frac %= 1
         if "frac" in self._store:
             self.clear_graph()
-        if "mask" in self._store:
-            frac[self.positions_mask] = self.frac[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            frac[mask] = self.frac[mask]
 
         self.add_batch_attr("frac", frac, type="node")
 
@@ -1242,9 +1343,113 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
-            x[self.mask] = self.x[self.mask]
+        if self.has_mask("x"):
+            mask = self.get_mask("x")
+            x[mask] = self.x[mask]
         Data.x.fset(self, x)
+
+    # ------------------------------------------------------------------
+    # Masks
+    # ------------------------------------------------------------------
+
+    @property
+    def mask(self) -> torch.Tensor:
+        """Atoms that are frozen in *every* modality.
+
+        Without per-modality masks this is simply the stored mask.  Once
+        :attr:`mask_pos` or :attr:`mask_x` is set, it is the intersection of
+        the effective masks of all modalities, so an atom whose position is
+        fixed but whose element is generated does not count as frozen.
+
+        Assigning to ``mask`` freezes the given atoms in all modalities and
+        discards any per-modality masks set before.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for frozen atoms.
+        """
+        if not any(f"mask_{key}" in self._store for key in MASK_MODALITIES):
+            if "mask" not in self._store:
+                raise AttributeError(
+                    f"'{type(self).__name__}' object has no attribute 'mask'"
+                )
+            return self._store["mask"]
+        masks = [self.get_mask(key) for key in MASK_MODALITIES]
+        return functools.reduce(torch.logical_and, masks)
+
+    @mask.setter
+    def mask(self, mask: torch.Tensor) -> None:
+        """Freeze the atoms selected by *mask* in all modalities."""
+        for key in MASK_MODALITIES:
+            name = f"mask_{key}"
+            if name in self._store:
+                del self._store[name]
+                if hasattr(self, "_slice_dict"):
+                    self._slice_dict.pop(name, None)
+                    self._inc_dict.pop(name, None)
+        self._store["mask"] = mask
+
+    @property
+    def mask_pos(self) -> torch.Tensor:
+        """Atoms whose position is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("pos")
+
+    @mask_pos.setter
+    def mask_pos(self, mask: torch.Tensor) -> None:
+        """Set which positions are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_pos", mask, type="node")
+
+    @property
+    def mask_x(self) -> torch.Tensor:
+        """Atoms whose element is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("x")
+
+    @mask_x.setter
+    def mask_x(self, mask: torch.Tensor) -> None:
+        """Set which elements are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_x", mask, type="node")
+
+    def has_modality_mask(self, key: str) -> bool:
+        """Whether *key* has its own mask, as opposed to inheriting ``mask``.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.
+
+        Returns
+        -------
+        bool
+        """
+        return f"mask_{_MASK_KEY_ALIASES.get(key, key)}" in self._store
+
+    def has_mask(self, key: str) -> bool:
+        """Whether any mask, own or inherited, applies to *key*."""
+        return self.has_modality_mask(key) or "mask" in self._store
+
+    def get_mask(self, key: str) -> torch.Tensor:
+        """Return the atom mask that applies to one modality.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.  ``"frac"``
+            shares the mask of ``"pos"``.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for atoms frozen
+            in this modality.  Falls back to the shared ``mask``, and to
+            all-``False`` when the graph carries no mask at all.
+        """
+        name = f"mask_{_MASK_KEY_ALIASES.get(key, key)}"
+        if name in self._store:
+            return self._store[name]
+        if "mask" in self._store:
+            return self._store["mask"]
+        return torch.zeros(self.x.shape[0], dtype=torch.bool, device=self.x.device)
 
     @property
     def positions_mask(self) -> torch.Tensor:
@@ -1259,7 +1464,7 @@ class AtomsGraph(Data):
 
         """
         pos_mask = torch.zeros_like(self.pos, dtype=torch.bool)
-        pos_mask[self.mask, :] = True
+        pos_mask[self.get_mask("pos"), :] = True
         return pos_mask
 
     @property
@@ -1277,6 +1482,9 @@ class AtomsGraph(Data):
     def time(self, t: torch.Tensor) -> None:
         """Set the time of the graph.
 
+        Atoms frozen in every modality carry no noise and get time zero.  An
+        atom that is still free in at least one modality keeps its time.
+
         Parameters
         ----------
         t: torch.Tensor
@@ -1287,8 +1495,8 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
-            t = self.apply_mask(t.squeeze()).unsqueeze(1)
+        if any(self.has_mask(key) for key in MASK_MODALITIES):
+            t = self.apply_mask(t.reshape(-1).clone()).unsqueeze(1)
         # self._store.t = t
         self.add_batch_attr("time", t, type="node")
 
@@ -1376,8 +1584,10 @@ class AtomsGraph(Data):
         self.pos = new_pos
 
 
-    def apply_mask(self, x: torch.Tensor, val: float = 0.0) -> torch.Tensor:
-        """Apply the mask to the tensor x.
+    def apply_mask(
+        self, x: torch.Tensor, val: float = 0.0, key: Optional[str] = None
+    ) -> torch.Tensor:
+        """Apply the mask to the tensor x, in place.
 
         Parameters
         ----------
@@ -1385,6 +1595,11 @@ class AtomsGraph(Data):
             The tensor to apply the mask to.
         val: float
             The value to set the masked values to.
+        key: str, optional
+            Noiser key of the modality *x* belongs to; selects the mask and
+            accepts any tensor with one row per atom.  When omitted, the mask
+            follows from the shape of *x*: :attr:`mask` for ``(n_atoms,)`` and
+            :attr:`positions_mask` for ``(n_atoms, 3)``.
 
         Returns
         -------
@@ -1392,6 +1607,12 @@ class AtomsGraph(Data):
             The tensor with the mask applied.
 
         """
+        if key is not None:
+            mask = self.get_mask(key)
+            if x.shape[0] != mask.shape[0]:
+                raise ValueError("Invalid shape for mask.")
+            x[mask] = val
+            return x
 
         if x.shape == self.mask.shape:
             x[self.mask] = val
