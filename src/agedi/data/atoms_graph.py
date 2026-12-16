@@ -11,7 +11,11 @@ from matscipy.neighbours import neighbour_list as matscipy_neighbour_list
 from torch_geometric.data import Batch, Data
 
 try:
+    from nvalchemiops.neighbors.neighbor_utils import NeighborOverflowError
     from nvalchemiops.torch.neighbors import neighbor_list as nvidia_neighbor_list
+    from nvalchemiops.torch.neighbors.neighbor_utils import (
+        estimate_max_neighbors as _default_max_neighbors,
+    )
     NVIDIA_NEIGHBOR_IMPORT_ERROR = None
 except (ImportError, ModuleNotFoundError, TypeError) as exc:
     nvidia_neighbor_list = None
@@ -946,7 +950,18 @@ class AtomsGraph(Data):
             if batch_idx is not None:
                 kwargs["batch_idx"] = batch_idx
 
-            edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            # A collapsed cell has too many periodic images to even count the
+            # neighbours at the full cutoff.
+            if (AtomsGraph._collapse_scale(cell, cutoff, pbc) > 1).any():
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
+            try:
+                edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            except NeighborOverflowError:
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
             edge_index = edge_index.to(torch.long)
             if batch_idx is None:
                 shift_vectors = torch.einsum(
@@ -959,6 +974,83 @@ class AtomsGraph(Data):
                     "ni,nij->nj", shifts.to(edge_cells.dtype), edge_cells
                 )
 
+        return edge_index, shift_vectors
+
+    @staticmethod
+    def _collapse_scale(
+        cell: torch.Tensor, cutoff: float, pbc: torch.Tensor, max_images: int = 20
+    ) -> torch.Tensor:
+        """Factor by which the cutoff exceeds *max_images* cell heights.
+
+        Returns one value per cell, 1 for all but nearly collapsed cells.
+        """
+        cells = cell.view(-1, 3, 3)
+        normals = torch.linalg.cross(cells[:, [1, 2, 0]], cells[:, [2, 0, 1]], dim=-1)
+        volume = torch.linalg.det(cells).abs().unsqueeze(1)
+        heights = volume / normals.norm(dim=-1).clamp(min=1e-12)
+        heights = heights.masked_fill(~pbc.view(-1, 3), float("inf"))
+        smallest = heights.amin(dim=1).clamp(min=1e-6)
+        return (cutoff / (max_images * smallest)).clamp(min=1.0)
+
+    @staticmethod
+    def _make_dense_graph(
+        positions: torch.Tensor,
+        cell: torch.Tensor,
+        cutoff: float,
+        pbc: torch.Tensor,
+        batch_idx: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Create edges when some structures have too many neighbours.
+
+        Diffusion of the cell passes through very small cells, in which the
+        number of neighbours within the cutoff is practically unbounded.
+        Structures above the limit get a smaller neighbour radius, just small
+        enough that they fit; all other structures keep the full cutoff.
+
+        Parameters and return values are those of :meth:`make_graph`.
+        """
+        warnings.warn(
+            "Some structures have more neighbours than the neighbour list "
+            "allows; using a smaller neighbour radius for them. This is "
+            "expected occasionally when the cell is diffused, and otherwise "
+            "means that structures are unphysically dense.",
+            stacklevel=2,
+        )
+        cells = cell.view(-1, 3, 3)
+        if batch_idx is None:
+            batch_idx = torch.zeros(
+                len(positions), dtype=torch.int32, device=positions.device
+            )
+        index = batch_idx.to(torch.long)
+        limit = _default_max_neighbors(cutoff)
+
+        # Enlarging a structure at constant cutoff is the same as shrinking
+        # its cutoff, and lets all structures share one neighbour list.
+        scale = AtomsGraph._collapse_scale(cell, cutoff, pbc).to(cell.dtype)
+        while True:
+            matrix, count, shifts = nvidia_neighbor_list(
+                positions=positions * scale[index].unsqueeze(1),
+                cutoff=cutoff,
+                cell=cells * scale.view(-1, 1, 1),
+                pbc=pbc.view(-1, 3),
+                batch_idx=batch_idx,
+                max_neighbors=limit,
+                return_neighbor_list=False,
+            )
+            excess = torch.zeros_like(scale).scatter_reduce(
+                0, index, count.to(scale.dtype) / limit, reduce="amax"
+            )
+            if (excess <= 1).all():
+                break
+            growth = excess.pow(1 / 3).clamp(min=1.05)
+            scale = torch.where(excess > 1, scale * growth, scale)
+
+        used = torch.arange(matrix.shape[1], device=count.device) < count.view(-1, 1)
+        source = torch.where(used)[0]
+        edge_index = torch.stack([source, matrix[used].to(torch.long)])
+        shift_vectors = torch.einsum(
+            "ni,nij->nj", shifts[used].to(cells.dtype), cells[index[source]]
+        )
         return edge_index, shift_vectors
 
     def clear_graph(self) -> None:

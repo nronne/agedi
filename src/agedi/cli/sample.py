@@ -67,6 +67,16 @@ click.rich_click.OPTION_GROUPS.update(
 )
 
 
+def _parse_n_atoms(ctx, param, value):
+    """Parse ``--n_atoms``: a positive integer or ``train``."""
+    if value is None or value == "train":
+        return value
+    try:
+        return int(value)
+    except ValueError:
+        raise click.BadParameter(f"'{value}' is not an integer or 'train'.") from None
+
+
 @click.command()
 @click.argument("path", type=click.Path(exists=True))
 @click.option("--n_samples", "-n", type=int, show_default=True, default=12)
@@ -77,7 +87,14 @@ click.rich_click.OPTION_GROUPS.update(
 @click.option("--batch_size", "-b", show_default=True, type=int, default=64)
 @click.option("--output", "-o", type=click.Path(), show_default=True, default=".")
 @click.option("--name", type=str, show_default=True, default="sampled")
-@click.option("--n_atoms", "-a", type=int)
+@click.option(
+    "--n_atoms",
+    "-a",
+    type=str,
+    callback=_parse_n_atoms,
+    help="Number of atoms per structure, or 'train' to draw it for each "
+         "structure from the sizes in the training data",
+)
 @click.option("--formula", "-f", type=str)
 @click.option("--cell", "-c", nargs=9, type=float)
 @click.option("--template_path", "-t", type=click.Path(exists=True))
@@ -283,7 +300,15 @@ def sample(path: str, **kwargs) -> None:
     if kwargs["formula"]:
         sample_kwargs["formula"] = kwargs["formula"]
 
-    if cell is None and "template" not in sample_kwargs and not kwargs["non_periodic"]:
+    generates_cell = any(
+        noiser.key == "cell" and not noiser.is_frozen for noiser in diffusion.noisers
+    )
+    if (
+        cell is None
+        and not generates_cell
+        and "template" not in sample_kwargs
+        and not kwargs["non_periodic"]
+    ):
         # Fall back to cell stored in hparams (periodic models only)
         root_path = Path(path)
         if root_path.is_file():

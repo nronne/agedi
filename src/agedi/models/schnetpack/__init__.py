@@ -1,2 +1,3 @@
 from .translator import SchNetPackTranslator
-from .heads import PositionsScore, TypesScore
+from .painn import NormalizedPaiNN
+from .heads import CellScore, FractionalPositionsScore, PositionsScore, TypesScore

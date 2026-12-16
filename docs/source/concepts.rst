@@ -48,14 +48,21 @@ distribution baked in.  Choose based on the physics of your system:
      - :class:`~agedi.diffusion.distributions.UniformCellConfined`
      - :class:`~agedi.diffusion.distributions.TruncatedNormal`
      - Surface overlayer/adsorbate
+   * - :class:`~agedi.diffusion.noisers.FractionalPositions` / ``"FractionalPositions"``
+     - Uniform on the unit torus
+     - Wrapped normal
+     - Crystals with a generated cell
 
 The **prior** is the distribution used to initialise atomic positions at the
 start of the reverse (sampling) process.  The **distribution** is the noise
 kernel applied during the forward (training) process.  The SDE can still be
-chosen freely on all three classes (default: Variance-Exploding, ``"ve"``).
+chosen freely on the first three classes (default: Variance-Exploding, ``"ve"``);
+``FractionalPositions`` has its own.
 
 Discrete atom types can be diffused by adding a
 :class:`~agedi.diffusion.noisers.Types` to the noiser list.
+
+The unit cell can be diffused as well, see :doc:`variable_cell`.
 
 Sampling semantics
 ------------------
@@ -65,7 +72,7 @@ During sampling, required defaults depend on enabled noisers:
 - ``n_atoms`` can come from explicit input, ``atomic_numbers``, or ``formula``
 - ``atomic_numbers`` are needed if type noising is not enabled and formula is not provided
 - ``positions`` are needed if position noising is not enabled
-- ``cell`` is needed unless a template provides it
+- ``cell`` is needed unless a template provides it or the model generates it
 
 If a template is provided, generated atoms are appended to template atoms and
 template atoms are masked as fixed.

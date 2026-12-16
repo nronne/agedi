@@ -1,7 +1,7 @@
 """Sampling from a trained diffusion model."""
 
 import time
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -13,11 +13,39 @@ from agedi.data import MASK_MODALITIES, AtomsGraph
 from ._display import _print_sampling_config
 
 
+def sample_n_atoms(distribution: Mapping[int, int], n_samples: int) -> List[int]:
+    """Draw structure sizes from the training distribution.
+
+    The number of atoms is not diffused: it is drawn once per structure,
+    before sampling starts, and then stays fixed.  The composition of the
+    structure is not drawn here; it comes out of the atom-type diffusion.
+
+    Parameters
+    ----------
+    distribution:
+        Number of training structures of each size, ``{n_atoms: count}``, as
+        stored in ``diffusion.n_atoms_distribution``.
+    n_samples:
+        Number of sizes to draw.
+
+    Returns
+    -------
+    List[int]
+        The sizes.  Uses torch's global random state.
+    """
+    if not distribution:
+        raise ValueError("The distribution of n_atoms is empty.")
+    sizes = list(distribution)
+    weights = torch.tensor([float(distribution[n]) for n in sizes])
+    index = torch.multinomial(weights, n_samples, replacement=True)
+    return [int(sizes[i]) for i in index]
+
+
 def sample(
     diffusion: "Agedi",
     *,
     n_samples: int,
-    n_atoms: Optional[int] = None,
+    n_atoms: Optional[Union[int, Sequence[int], str]] = None,
     atomic_numbers: Optional[List[int]] = None,
     formula: Optional[str] = None,
     positions: Optional[np.ndarray] = None,
@@ -53,7 +81,9 @@ def sample(
     n_atoms:
         Number of atoms per structure. Automatically determined from
         ``formula`` if provided, or from the length of ``atomic_numbers``
-        when ``n_atoms`` is not explicitly given.
+        when ``n_atoms`` is not explicitly given.  A sequence gives every
+        structure its own size, and ``"train"`` draws the sizes from the
+        training data with :func:`sample_n_atoms`.
     atomic_numbers:
         Atomic numbers of the generated atoms.  Not required when the model
         has a types-noiser or when ``formula`` is provided.
@@ -169,6 +199,19 @@ def sample(
             fully_connected=getattr(diffusion, "fully_connected", False),
         )
 
+    n_atoms_label = n_atoms
+    if isinstance(n_atoms, str):
+        if n_atoms != "train":
+            raise ValueError(f"n_atoms must be a number or 'train', got {n_atoms!r}")
+        distribution = getattr(diffusion, "n_atoms_distribution", None)
+        if not distribution:
+            raise ValueError(
+                "This model does not know the structure sizes of its training "
+                "data; give n_atoms explicitly."
+            )
+        n_atoms = sample_n_atoms(distribution, n_samples)
+        n_atoms_label = "drawn from training data"
+
     # Resolve sigma against the archive here rather than inside the sampling
     # loop, so the value actually used is the one printed below.
     _novelty_quantiles = None
@@ -193,7 +236,7 @@ def sample(
         eps=eps,
         batch_size=batch_size,
         formula=formula,
-        n_atoms=n_atoms,
+        n_atoms=n_atoms_label,
         template=template,
         cell=cell,
         confinement=confinement,

@@ -122,6 +122,9 @@ class ProbabilityFlowODESampler(Sampler):
         AtomsGraph
             Batch with the updated attribute.
         """
+        if hasattr(noiser, "probability_flow_step"):
+            return noiser.probability_flow_step(batch, dt)
+
         r = batch[noiser.key]
         r_score = batch[noiser.key + "_score"]
 
@@ -208,7 +211,7 @@ class HeunODESampler(Sampler):
         other_noisers = [n for n in self.noisers if not hasattr(n, "sde")]
 
         # Save original SDE states and time.
-        original_states = {n.key: batch[n.key].clone() for n in sde_noisers}
+        original_states = {n.key: getattr(batch, n.key).clone() for n in sde_noisers}
         t_current = batch.time.clone()
 
         # --- Step 1: First score call at (x_t, t) ---
@@ -248,12 +251,11 @@ class HeunODESampler(Sampler):
         # Restore scores for non-SDE noisers to the first evaluation.
         for key, val in s1_other.items():
             batch[key] = val
-        # Restore original SDE states (pos setter clears graph).
-        for n in sde_noisers:
-            if n.key == "pos":
-                batch.pos = original_states["pos"]
-            else:
-                batch[n.key] = original_states[n.key]
+        # Restore original SDE states through the setters, so that positions,
+        # fractional coordinates and cell stay consistent.  The cell goes
+        # first: setting it moves the atoms.
+        for n in sorted(sde_noisers, key=lambda n: n.key != "cell"):
+            setattr(batch, n.key, original_states[n.key])
         batch.add_batch_attr("time", t_current, type="node")
 
         # --- Step 6: ODE corrector with averaged scores ---

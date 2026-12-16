@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Templates that carry their own `mask_pos` / `mask_x` have the free part of
     their atoms generated during sampling.
   - `AtomsGraph.apply_mask` accepts a noiser `key`.
+- **Joint diffusion of cell, positions and elements**, following MatterGen
+  (Zeni et al., Nature 2025). Train with
+  `--noisers FractionalPositions,Cell,Types`.
+  - `FractionalPositions` diffuses fractional coordinates with a wrapped
+    normal on the unit torus.
+  - `Cell` diffuses the symmetric form of the cell. `--cell_dof` selects all
+    six components (`full`), a and b of 2D materials (`inplane`) or none
+    (`frozen`).
+  - `FractionalPositionsScore` and `CellScore` heads for PaiNN, and
+    `NormalizedPaiNN`, used only when the cell is generated.
+  - `n_atoms` accepts one size per structure, or `"train"` to draw sizes from
+    the training data (`agedi sample -a train`).
+  - Differences from MatterGen are listed in the documentation.
 
 ### Fixed
 - Frozen atoms are now at diffusion time zero during sampling, as they already
@@ -31,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sampling a `Types` model with a reduced element list (`type_map`) on a
   template no longer crashes; template elements are now converted to the
   model's element indices.
+- `train_from_config` and `agedi train config.yaml` no longer fail with a
+  `RecursionError`.
+- Structures with more neighbours than the neighbour list allows no longer
+  raise `NeighborOverflowError`. They get a smaller neighbour radius, with a
+  warning. Results of structures within the limit are unchanged.
 - Passing an ASE `Atoms` template without `confinement` no longer raises an
   `IndexError`.
 
