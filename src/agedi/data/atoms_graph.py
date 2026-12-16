@@ -109,10 +109,8 @@ class Representation:
 
     ``scalar`` (l=0) and ``vector`` (l=1) are available as properties, so a
     backbone that only produces those never has to deal with degrees.  The
-    component order within a degree is the backbone's own convention and is not
-    converted here: e3nn, for example, orders l=1 as ``(y, z, x)``, so a
-    translator for such a backbone must permute to ``(x, y, z)`` if its
-    ``vector`` is to be read as Cartesian.
+    components of ``vector`` are ``(x, y, z)``.  For ``l >= 2`` the component
+    order is the backbone's own convention and is not converted here.
 
     Registered as a ``torch.utils._pytree`` node so that ``torch.compile``
     can traverse instances transparently without introducing graph breaks.

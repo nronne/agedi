@@ -29,6 +29,7 @@ High-level package layout
   - ``agedi.models.schnetpack``: PaiNN-based translator and heads
   - ``agedi.models.gemnet``: GemNet-dT backbone, translator and heads
   - ``agedi.models.cspnet``: CSPNet backbone, translator and heads
+  - ``agedi.models.mace``: MACE backbone, translator and heads (needs ``agedi[mace]``)
 
 - ``agedi.diffusion``
 

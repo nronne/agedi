@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   equivariant only when atoms and cell rotate together.  For clusters in a fixed
   box it therefore has to learn all orientations from the data.
 - Both are implemented in PyTorch and need no extra dependencies.
+- **MACE backbone** (``--model MACE``, install with ``agedi[mace]``), built from
+  the blocks of ``mace-torch`` and always trained from scratch, so that it sees
+  the same data as the other backbones.  Features up to l=2 are passed between
+  layers.  The features of every layer are smoothly bounded, unlike in published
+  MACE, because training on noised structures diverged without it.  The weights
+  are separate per element, so model sizes should be
+  compared with ``MACE.n_active_parameters()``.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 

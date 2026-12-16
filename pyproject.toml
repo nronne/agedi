@@ -21,6 +21,9 @@ full = [
     "schnetpack >= 2.2.0",
     "nvalchemi-toolkit-ops[torch]",
 ]
+mace = [
+    "mace-torch >= 0.3.17",
+]
 test = [
     "pytest",
     "pytest-cov",

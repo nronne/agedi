@@ -90,7 +90,7 @@ _DEFAULT_NOISER = "CellPositions"
 @click.option(
     "--model",
     "-m",
-    type=click.Choice(["PaiNN", "GemNet", "CSPNet"]),
+    type=click.Choice(["PaiNN", "GemNet", "CSPNet", "MACE"]),
     default="PaiNN",
     show_default=True,
     help="Representation to use for the model",

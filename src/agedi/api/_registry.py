@@ -457,6 +457,35 @@ def _cspnet_factory(
 register_model("CSPNet", _cspnet_factory)
 
 
+def _mace_factory(
+    cutoff: float,
+    heads: Sequence[str],
+    feature_size: int,
+    n_blocks: int,
+    head_dim: int,
+    n_rbf: int,
+) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
+    """Factory for the MACE score model backend (randomly initialised)."""
+    from agedi.models.mace import MACE, MACETranslator, PositionsScore, TypesScore
+
+    representation = MACE(
+        n_atom_basis=feature_size,
+        n_interactions=n_blocks,
+        cutoff=cutoff,
+        n_rbf=n_rbf,
+    )
+    built = _build_heads(
+        heads,
+        "MACE",
+        positions=lambda: PositionsScore(head_dim, feature_size),
+        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+    )
+    return MACETranslator(), representation, built
+
+
+register_model("MACE", _mace_factory)
+
+
 def _build_regressor(
     translator: "Translator",
     representation: "Representation",

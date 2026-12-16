@@ -3,7 +3,7 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
-from agedi.models.gemnet.heads import TypesScore as _LinearTypesScore
+from agedi.models.graph_heads import LinearTypesScore
 from agedi.models.graph_translator import CELL, IDX_M, SCALAR
 from agedi.models.head import Head
 
@@ -58,5 +58,5 @@ class PositionsScore(Head):
         return torch.einsum("ni,nij->nj", self.net(batch[SCALAR]), cell)
 
 
-class TypesScore(_LinearTypesScore):
+class TypesScore(LinearTypesScore):
     """Types score: a zero-initialised linear map of the scalar features."""
