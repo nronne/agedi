@@ -83,7 +83,7 @@ class PredictorCorrectorSampler(Sampler):
         if self.corrector_steps == 0:
             return batch
 
-        self._capture_frame(batch)
+        self._capture_frame(batch, last=last)
 
         # Advance time to t_{i-1} for the corrector.
         batch.add_batch_attr(
@@ -112,6 +112,6 @@ class PredictorCorrectorSampler(Sampler):
             )
             batch.update_graph()
             if i < self.corrector_steps - 1:
-                self._capture_frame(batch)
+                self._capture_frame(batch, last=last)
 
         return batch

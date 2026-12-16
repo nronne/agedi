@@ -187,6 +187,18 @@ class Noiser(ABC, torch.nn.Module):
         """
         return self._noise(batch)
 
+    def decode_frame(self, graph: AtomsGraph) -> None:
+        """Convert an unfinished trajectory frame to its output form, in place.
+
+        For noisers whose internal representation differs from the one in the
+        returned structures.  Does nothing by default.
+
+        Parameters
+        ----------
+        graph: AtomsGraph
+            A single structure, recorded before the final denoising step.
+        """
+
     def denoise(self, batch: AtomsGraph, delta_t: float, last: bool) -> AtomsGraph:
         """Denoises the attribute of the atomistic structure.
 

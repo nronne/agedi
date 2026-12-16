@@ -256,7 +256,7 @@ class ForcefieldCorrectorSampler(Sampler):
                 self._run_terminal(batch)
             return batch
 
-        self._capture_frame(batch)
+        self._capture_frame(batch, last=last)
 
         # Advance time to t_{i-1} for the corrector.
         batch.add_batch_attr(
@@ -290,7 +290,7 @@ class ForcefieldCorrectorSampler(Sampler):
             self._check_finite(batch, "FFPC augmented Langevin corrector step")
             batch.update_graph()
             if i < self.corrector_steps - 1:
-                self._capture_frame(batch)
+                self._capture_frame(batch, last=last)
 
         # --- Step 3: Terminal phase (force-field only, last step) ---
         if last and self.terminal_steps > 0 and self.regressor_fn is not None:

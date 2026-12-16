@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING, Callable, ClassVar, Dict, List
+from typing import TYPE_CHECKING, Callable, ClassVar, Dict, Iterable, List
 
 import torch
 
 if TYPE_CHECKING:
     from agedi.data import AtomsGraph
     from agedi.diffusion.noisers import Noiser
+
+
+def decode_frame(frame: List["AtomsGraph"], noisers: Iterable["Noiser"]) -> None:
+    """Convert the structures of an unfinished frame to output form, in place."""
+    for noiser in noisers:
+        for graph in frame:
+            noiser.decode_frame(graph)
 
 
 class Sampler(abc.ABC):
@@ -81,7 +88,7 @@ class Sampler(abc.ABC):
         self._pending_frames.clear()
         self._pending_includes_final = False
 
-    def _capture_frame(self, batch: "AtomsGraph") -> None:
+    def _capture_frame(self, batch: "AtomsGraph", last: bool = False) -> None:
         """Record an intermediate sub-step state when capture is enabled.
 
         Frames are only recorded when :attr:`save_corrector_frames` is
@@ -91,9 +98,17 @@ class Sampler(abc.ABC):
         Callers must not capture the state that :meth:`step` returns — the
         outer loop already records it at the start of the next iteration, so
         capturing it here would duplicate a frame per step.
+
+        *last* must be ``True`` if the noisers have already performed their
+        final denoising step, which leaves the batch in its output form.
+        Earlier states are converted with
+        :meth:`~agedi.diffusion.noisers.Noiser.decode_frame`.
         """
         if self.save_corrector_frames:
-            self._pending_frames.append(batch.to_data_list())
+            frame = batch.to_data_list()
+            if not last:
+                decode_frame(frame, self.noisers)
+            self._pending_frames.append(frame)
 
     @classmethod
     def register(cls, name: str, factory: Callable[..., "Sampler"]) -> None:

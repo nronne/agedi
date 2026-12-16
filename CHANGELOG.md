@@ -5,6 +5,14 @@ All notable changes to AGeDi will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Saved trajectories of `Types` models with a reduced element list (all models
+  trained with `agedi train`) show the correct elements in every frame.  All
+  frames but the last contained internal indices instead of atomic numbers.
+  The sampled structures themselves were not affected.
+
 ## [1.5.0] - 2026-08-24
 
 ### Added
