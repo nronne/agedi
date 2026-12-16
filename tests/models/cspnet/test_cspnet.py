@@ -130,6 +130,18 @@ def test_backbone_is_differentiable_in_positions(model):
     assert grad.isfinite().all() and grad.abs().max() > 0
 
 
+def test_positions_score_is_linear_in_the_lattice_vectors(model):
+    batch = Batch.from_data_list([AtomsGraph.from_atoms(structures()[0], 5.0, torch.double)])
+    batch.time = torch.full((batch.num_nodes, 1), 0.3, dtype=torch.double)
+    score = model(batch).pos_score
+
+    weight = model.heads[0].net.weight
+    fractional = batch.representation.scalar.squeeze(2) @ weight.T
+    cell = batch.cell.reshape(3, 3)
+    expected = fractional @ cell / torch.linalg.det(cell).abs() ** (1 / 3)
+    torch.testing.assert_close(score, expected)
+
+
 def test_unknown_head_is_rejected():
     with pytest.raises(ValueError, match="no score head"):
         _build_score_components(NAME, 5.0, ("nope",), 16, 1, 18, 8)

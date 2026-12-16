@@ -387,6 +387,53 @@ def _build_heads(
     return built
 
 
+def _build_equivariant_heads(
+    heads: Sequence[Union[str, "Noiser"]],
+    model: str,
+    representation: "torch.nn.Module",
+    positions: type,
+    types: type,
+    conditioning_dim: int,
+    hidden_dim: int,
+    n_rbf: int,
+) -> List["Head"]:
+    """Build heads that read all degrees of a backbone with ``feature_dims``.
+
+    Parameters
+    ----------
+    heads : Sequence[str or Noiser]
+        Noiser names or instances, as passed to a model factory.
+    model : str
+        Name of the backbone, for the error message.
+    representation : nn.Module
+        The backbone.
+    positions, types : type
+        Subclasses of the heads in :mod:`agedi.models.equivariant_heads`.
+    conditioning_dim : int
+        Total size of the conditionings, which are appended to the scalars.
+    hidden_dim, n_rbf : int
+        Number of channels and of radial basis functions inside the heads.
+
+    Returns
+    -------
+    List[Head]
+        One head per entry of *heads*.
+    """
+    n_scalars, *others = representation.feature_dims
+    kwargs = {
+        "input_dims": [n_scalars + conditioning_dim, *others],
+        "hidden_dim": hidden_dim,
+        "cutoff": representation.cutoff,
+        "n_rbf": n_rbf,
+    }
+    return _build_heads(
+        heads,
+        model,
+        positions=lambda: positions(**kwargs),
+        types=lambda n_classes: types(n_classes=n_classes, **kwargs),
+    )
+
+
 def _gemnet_factory(
     cutoff: float,
     heads: Sequence[str],
@@ -408,12 +455,13 @@ def _gemnet_factory(
         n_interactions=n_blocks,
         cutoff=cutoff,
         n_rbf=n_rbf,
+        conditioning_dim=head_dim - feature_size,
     )
     built = _build_heads(
         heads,
         "GemNet",
-        positions=lambda: PositionsScore(head_dim, feature_size),
-        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+        positions=lambda: PositionsScore(feature_size),
+        types=lambda n_classes: TypesScore(feature_size, n_classes=n_classes),
     )
     return GemNetTranslator(), representation, built
 
@@ -445,12 +493,13 @@ def _cspnet_factory(
         n_interactions=n_blocks,
         n_freqs=n_rbf,
         cutoff=cutoff,
+        conditioning_dim=head_dim - feature_size,
     )
     built = _build_heads(
         heads,
         "CSPNet",
-        positions=lambda: PositionsScore(head_dim, feature_size),
-        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+        positions=lambda: PositionsScore(feature_size),
+        types=lambda n_classes: TypesScore(feature_size, n_classes=n_classes),
     )
     return CSPNetTranslator(), representation, built
 
@@ -475,11 +524,15 @@ def _mace_factory(
         cutoff=cutoff,
         n_rbf=n_rbf,
     )
-    built = _build_heads(
+    built = _build_equivariant_heads(
         heads,
         "MACE",
-        positions=lambda: PositionsScore(head_dim, feature_size),
-        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+        representation,
+        PositionsScore,
+        TypesScore,
+        conditioning_dim=head_dim - feature_size,
+        hidden_dim=feature_size,
+        n_rbf=n_rbf,
     )
     return MACETranslator(), representation, built
 
@@ -500,9 +553,9 @@ def uma_factory(
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for score models on the pretrained UMA trunk.
 
-    The architecture of the trunk is given by its checkpoint: *n_blocks* and
-    *n_rbf* have no effect, *cutoff* must equal that of the checkpoint, and
-    *feature_size* is the size its features are projected to.
+    The architecture of the trunk is given by its checkpoint: *n_blocks* has no
+    effect, *cutoff* must equal that of the checkpoint, and *feature_size* and
+    *n_rbf* are the number of channels and radial functions inside the heads.
 
     To use another task or checkpoint, register a variant::
 
@@ -526,7 +579,7 @@ def uma_factory(
     if checkpoint is None:
         checkpoint = os.environ.get("AGEDI_UMA_CHECKPOINT", "uma-s-1p2p1")
     representation = UMA.from_checkpoint(
-        checkpoint, n_atom_basis=feature_size, task=task, trainable=trainable
+        checkpoint, task=task, trainable=trainable
     )
     if cutoff != representation.cutoff:
         raise ValueError(
@@ -534,11 +587,15 @@ def uma_factory(
             f"and cannot be used with {cutoff} Å."
         )
     type_maps = [getattr(h, "_type_map", None) for h in heads]
-    built = _build_heads(
+    built = _build_equivariant_heads(
         heads,
         "UMA",
-        positions=lambda: PositionsScore(head_dim, feature_size),
-        types=lambda n_classes: TypesScore(head_dim, n_classes=n_classes),
+        representation,
+        PositionsScore,
+        TypesScore,
+        conditioning_dim=head_dim - feature_size,
+        hidden_dim=feature_size,
+        n_rbf=n_rbf,
     )
     translator = UMATranslator(type_map=next((m for m in type_maps if m), None))
     return translator, representation, built
@@ -608,13 +665,13 @@ def _build_regressor(
             "Use conservative_forces=True."
         )
 
-    energy_head = Energy(
-        input_dim_scalar=feature_size, reference_energies=reference_energies
-    )
+    # Backbones whose output does not have feature_size channels say so.
+    dims = getattr(representation, "feature_dims", [feature_size, feature_size])
+    energy_head = Energy(input_dim_scalar=dims[0], reference_energies=reference_energies)
     heads = [energy_head]
     if not conservative_forces:
         heads.append(
-            Forces(input_dim_scalar=feature_size, input_dim_vector=feature_size)
+            Forces(input_dim_scalar=dims[0], input_dim_vector=dims[1])
         )
     return RegressorModel(
         translator=translator,

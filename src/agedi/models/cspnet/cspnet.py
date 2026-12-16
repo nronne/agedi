@@ -3,11 +3,8 @@
 Implemented from Jiao et al., "Crystal Structure Prediction by Joint
 Equivariant Diffusion", NeurIPS 2023 (https://arxiv.org/abs/2309.04475).
 
-Deviation from the reference implementation: there, an embedding of the
-diffusion time is concatenated to the atom embeddings before message passing.
-In AGeDi the backbone does not see the time; it is concatenated to the
-representation afterwards, as for every other backbone, and enters through the
-score heads.
+As there, the diffusion time enters through a linear layer on the atom embeddings,
+see :class:`~agedi.models.input_conditioning.InputConditioning`.
 """
 
 import math
@@ -17,6 +14,7 @@ import torch
 import torch.nn as nn
 
 from agedi.models.graph_translator import CELL, IDX_M, N_ATOMS, SCALAR, R, Z
+from agedi.models.input_conditioning import InputConditioning
 
 
 class _Cutoff(nn.Module):
@@ -132,6 +130,9 @@ class CSPNet(nn.Module):
         Neighbour-list cutoff in Å, see above.
     max_z : int
         Number of element embeddings, including index 0 for masked atoms.
+    conditioning_dim : int
+        Total size of the conditionings, such as the diffusion time, that are mixed
+        into the atom embeddings.  With 0 the backbone is not conditioned.
     """
 
     def __init__(
@@ -141,6 +142,7 @@ class CSPNet(nn.Module):
         n_freqs: int = 128,
         cutoff: float = 6.0,
         max_z: int = 101,
+        conditioning_dim: int = 0,
     ) -> None:
         """Initialise the backbone."""
         super().__init__()
@@ -149,9 +151,12 @@ class CSPNet(nn.Module):
         self.n_freqs = n_freqs
         self.cutoff = float(cutoff)
         self.max_z = max_z
+        self.conditioning_dim = conditioning_dim
 
         self.cutoff_fn = _Cutoff(cutoff)
         self.embedding = nn.Embedding(max_z, n_atom_basis)
+        if conditioning_dim:
+            self.conditioning = InputConditioning(n_atom_basis, conditioning_dim)
         self.distance_embedding = FourierEmbedding(n_freqs)
         self.layers = nn.ModuleList(
             [
@@ -170,6 +175,7 @@ class CSPNet(nn.Module):
             "n_freqs": self.n_freqs,
             "cutoff": self.cutoff,
             "max_z": self.max_z,
+            "conditioning_dim": self.conditioning_dim,
         }
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
@@ -189,6 +195,8 @@ class CSPNet(nn.Module):
         counts = batch[N_ATOMS][idx_m].unsqueeze(-1)
 
         h = self.embedding(batch[Z])
+        if self.conditioning_dim:
+            h = self.conditioning(h, batch)
         for layer in self.layers:
             h = layer(h, gram, distance, idx_i, idx_j, counts)
         batch[SCALAR] = self.final_norm(h)

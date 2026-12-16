@@ -14,6 +14,7 @@ from torch_geometric.data import Batch
 from agedi.data import AtomsGraph
 from agedi.models import ScoreModel
 from agedi.models.conditionings import TimeConditioning
+from agedi.models.graph_translator import degree_key
 
 if importlib.util.find_spec("fairchem") is None:
     pytest.skip("needs fairchem-core", allow_module_level=True)
@@ -120,7 +121,7 @@ def run(model, atoms_list):
 
 
 def test_averaged_weights_are_loaded(checkpoint):
-    uma = UMA.from_checkpoint(checkpoint[0], n_atom_basis=8)
+    uma = UMA.from_checkpoint(checkpoint[0])
     for name, value in uma.trunk.state_dict().items():
         assert torch.equal(value, checkpoint[1][name]), name
     assert uma.trunk.model_id == "UMA-S-1.2.1"
@@ -188,7 +189,7 @@ def test_only_a_trainable_trunk_is_updated(checkpoint, trainable):
 
     updated = [p.grad is not None for p in model.representation.trunk.parameters()]
     assert any(updated) is trainable
-    assert model.representation.vector_projection.weight.grad.any()
+    assert all(p.grad.any() for p in model.heads[0].parameters())
 
 
 def test_model_is_rebuilt_without_the_checkpoint(model):
@@ -202,6 +203,22 @@ def test_model_is_rebuilt_without_the_checkpoint(model):
     rebuilt.eval()
     for expected, actual in zip(run(model, structures()), run(rebuilt, structures())):
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("head", [0, 1])
+def test_every_feature_of_the_trunk_reaches_every_head(model, head):
+    batch = to_batch(structures())
+    features = model.representation(model.translator.translate_input(batch))
+    keys = [degree_key(degree) for degree in range(3)]
+    for key in keys:
+        assert features[key].shape[-1] == CONFIG["sphere_channels"]
+        features[key] = features[key].detach().requires_grad_()
+
+    time = torch.zeros(batch.num_nodes, 2, dtype=torch.double)
+    scalars = torch.cat([features[keys[0]], time], dim=1)
+    score = model.heads[head]({**features, keys[0]: scalars})
+    for grad in torch.autograd.grad(score.square().sum(), [features[k] for k in keys]):
+        assert (grad.flatten(0, -2).abs().amax(0) > 0).all()
 
 
 def test_forward_leaves_the_batch_positions_alone(model):

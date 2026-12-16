@@ -11,7 +11,7 @@ backbone, which contain the trunk whether or not it was fine-tuned.
 
 import copy
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import torch
 import torch.nn as nn
@@ -24,10 +24,9 @@ from agedi.models.graph_translator import (
     N_ATOMS,
     OFFSETS,
     PBC,
-    SCALAR,
-    VECTOR,
     R,
     Z,
+    degree_key,
 )
 
 try:
@@ -55,10 +54,9 @@ _NO_FORCES = {
 
 
 class UMA(nn.Module):
-    """UMA trunk followed by a trainable projection.
+    """UMA trunk, producing its node features of all degrees unchanged.
 
-    The l=0 and l=1 node features of the trunk are projected to ``n_atom_basis``
-    channels each.  Its l=2 features are not used by any score head.
+    The size of the features is given by the checkpoint.
 
     Constructing this class gives random weights; use :meth:`from_checkpoint` for
     the pretrained ones.  ``backbone`` is stored in the hyperparameters, so a
@@ -69,15 +67,13 @@ class UMA(nn.Module):
     backbone : dict
         Configuration of the fairchem backbone, with its registered name under
         ``"model"``.
-    n_atom_basis : int
-        Number of scalar and of vector features after the projection.
     task : str
         UMA task, which selects the level of theory the trunk was trained on:
         ``"omat"`` (inorganic materials), ``"oc20"`` (catalysis), ``"omol"``
         (molecules), ``"odac"`` (MOFs) or ``"omc"`` (molecular crystals).
     trainable : bool
         Whether the trunk is fine-tuned.  If ``False`` it is frozen and only the
-        projection and the heads are trained.
+        heads are trained.
     model_id : str, optional
         Name of the UMA release, on which fairchem bases version-specific
         behaviour.
@@ -86,7 +82,6 @@ class UMA(nn.Module):
     def __init__(
         self,
         backbone: Dict[str, Any],
-        n_atom_basis: int = 128,
         task: str = "omat",
         trainable: bool = True,
         model_id: Optional[str] = None,
@@ -94,7 +89,6 @@ class UMA(nn.Module):
         """Initialise the backbone with random weights."""
         super().__init__()
         self.backbone_config = {**copy.deepcopy(backbone), **_NO_FORCES}
-        self.n_atom_basis = n_atom_basis
         self.task = task
         self.trainable = trainable
         self.model_id = model_id
@@ -106,10 +100,7 @@ class UMA(nn.Module):
         if task not in tasks:
             raise ValueError(f"Unknown UMA task '{task}', expected one of {list(tasks)}")
 
-        n_channels = self.trunk.sphere_channels
-        self.scalar_projection = nn.Linear(n_channels, n_atom_basis)
-        self.vector_projection = nn.Linear(n_channels, n_atom_basis, bias=False)
-
+        self.n_atom_basis = self.trunk.sphere_channels
         self.cutoff = float(self.trunk.cutoff)
         # resolve_cutoff() reads the neighbour-list cutoff from here.
         self.cutoff_fn = nn.Module()
@@ -130,12 +121,12 @@ class UMA(nn.Module):
             ``"uma-s-1p2p1"``, which fairchem downloads from Hugging Face.  That
             requires being logged in and having accepted the UMA licence.
         **kwargs
-            ``n_atom_basis``, ``task`` and ``trainable``.
+            ``task`` and ``trainable``.
 
         Returns
         -------
         UMA
-            The backbone, with a randomly initialised projection.
+            The pretrained backbone.
         """
         from fairchem.core.calculate import pretrained_mlip
         from fairchem.core.units.mlip_unit.utils import load_inference_model
@@ -170,11 +161,15 @@ class UMA(nn.Module):
         return {
             "_target_": f"{type(self).__module__}.{type(self).__qualname__}",
             "backbone": copy.deepcopy(self.backbone_config),
-            "n_atom_basis": self.n_atom_basis,
             "task": self.task,
             "trainable": self.trainable,
             "model_id": self.model_id,
         }
+
+    @property
+    def feature_dims(self) -> List[int]:
+        """Number of output channels of the degrees 0, 1, ..."""
+        return [self.trunk.sphere_channels] * (self.trunk.lmax + 1)
 
     def _to_atomic_data(self, batch: Dict[str, torch.Tensor]) -> AtomicData:
         """Convert a translated batch to the input of the trunk."""
@@ -213,6 +208,7 @@ class UMA(nn.Module):
         """Compute the representation and add it to *batch*."""
         # (n_nodes, (lmax + 1) ** 2, n_channels)
         features = self.trunk(self._to_atomic_data(batch))["node_embedding"]
-        batch[SCALAR] = self.scalar_projection(features[:, 0])
-        batch[VECTOR] = self.vector_projection(features[:, 1:4])
+        batch[degree_key(0)] = features[:, 0]
+        for degree in range(1, self.trunk.lmax + 1):
+            batch[degree_key(degree)] = features[:, degree**2 : (degree + 1) ** 2]
         return batch

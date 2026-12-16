@@ -17,7 +17,7 @@ two such layers amplified the features enough to make training diverge.
 """
 
 import os
-from typing import Dict
+from typing import Dict, List
 
 import torch
 import torch.nn as nn
@@ -26,19 +26,15 @@ from agedi.models.graph_translator import (
     IDX_I,
     IDX_J,
     OFFSETS,
-    SCALAR,
-    VECTOR,
     R,
     Z,
+    degree_key,
 )
 
 _FLAG = "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"
 _flag_before = os.environ.get(_FLAG)
 try:
-    # e3nn 0.4.4, which mace-torch requires, reads a bundled constants file with
-    # torch.load.  Since PyTorch 2.6 that rejects the ``slice`` objects in it.
-    with torch.serialization.safe_globals([slice]):
-        from e3nn import o3
+    from agedi.models._e3nn import o3  # isort: skip
     from mace.modules import blocks
 except ImportError as error:
     raise ImportError(
@@ -83,11 +79,9 @@ def limit_features(x: torch.Tensor, n_channels: int) -> torch.Tensor:
 class MACE(nn.Module):
     """MACE backbone.
 
-    Produces ``n_atom_basis`` scalar and ``n_atom_basis`` vector features per
-    atom: the l=0 and l=1 features of the last layer.  All earlier layers carry
-    features up to ``hidden_lmax``.  The last one leaves higher degrees out
-    because no score head reads them, so their weights would never be trained;
-    ``mace-torch`` likewise keeps only l=0, all that its energy read-out needs.
+    Produces features of the degrees 0 to ``hidden_lmax``.  For each degree they
+    are the concatenated features of all layers, ``n_atom_basis * n_interactions``
+    channels, because MACE's own read-out also uses every layer.
 
     MACE has separate weights for every element.  Only those of elements in the
     training data are ever trained, so compare model sizes with
@@ -162,9 +156,8 @@ class MACE(nn.Module):
         self.interactions = nn.ModuleList()
         self.products = nn.ModuleList()
         features = irreps(0)
-        for i in range(n_interactions):
-            is_last = i == n_interactions - 1
-            out = irreps(1 if is_last else hidden_lmax)
+        out = irreps(hidden_lmax)
+        for _ in range(n_interactions):
             self.interactions.append(
                 blocks.RealAgnosticResidualInteractionBlock(
                     node_attrs_irreps=elements,
@@ -211,6 +204,11 @@ class MACE(nn.Module):
             "max_z": self.max_z,
         }
 
+    @property
+    def feature_dims(self) -> List[int]:
+        """Number of output channels of the degrees 0, 1, ..."""
+        return [self.n_atom_basis * self.n_interactions] * (self.hidden_lmax + 1)
+
     def n_active_parameters(self, n_elements: int) -> int:
         """Count the parameters that are used for data with *n_elements* elements.
 
@@ -248,6 +246,7 @@ class MACE(nn.Module):
         edge_feats, cutoff = self.radial_embedding(length, elements, edge_index, None)
 
         h = self.node_embedding(elements)
+        layers = []
         for interaction, product in zip(self.interactions, self.products):
             h, skip = interaction(
                 node_attrs=elements,
@@ -259,9 +258,14 @@ class MACE(nn.Module):
             )
             h = product(node_feats=h, sc=skip, node_attrs=elements)
             h = limit_features(h, self.n_atom_basis)
+            layers.append(h)
 
-        scalar, vector = h.split([self.n_atom_basis, 3 * self.n_atom_basis], dim=-1)
-        batch[SCALAR] = scalar
-        # e3nn orders the l=1 components as (x, y, z).
-        batch[VECTOR] = vector.reshape(-1, self.n_atom_basis, 3).transpose(1, 2)
+        n_components = [2 * degree + 1 for degree in range(self.hidden_lmax + 1)]
+        sizes = [self.n_atom_basis * n for n in n_components]
+        for degree, parts in enumerate(zip(*(h.split(sizes, dim=1) for h in layers))):
+            # e3nn orders the l=1 components as (x, y, z).
+            shape = (-1, self.n_atom_basis, n_components[degree])
+            features = torch.cat([p.reshape(shape) for p in parts], dim=1)
+            batch[degree_key(degree)] = features.transpose(1, 2)
+        batch[degree_key(0)] = batch[degree_key(0)].squeeze(1)
         return batch

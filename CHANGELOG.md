@@ -11,12 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GemNet-dT backbone** (``--model GemNet``), the triplets-only GemNet with
   direct vector outputs used as denoiser by CDVAE and MatterGen.  Sums over
   neighbours are normalised by a constant instead of the fitted scaling factors
-  of the reference implementation.
+  of the reference implementation.  The score heads are those of MatterGen: direct
+  forces from the edges for the positions, a linear map for the types.
 - **CSPNet backbone** (``--model CSPNet``), the denoiser of DiffCSP.  It needs a
   cell with non-zero volume, treats every direction as periodic, and is
   equivariant only when atoms and cell rotate together.  For clusters in a fixed
-  box it therefore has to learn all orientations from the data.
-- Both are implemented in PyTorch and need no extra dependencies.
+  box it therefore has to learn all orientations from the data.  The score heads
+  are DiffCSP's linear maps; the positions score is converted to Cartesian
+  coordinates.
+- Both are implemented in PyTorch and need no extra dependencies.  As in
+  MatterGen and DiffCSP, they receive the diffusion time and other conditionings
+  at their input, not in the heads.  Classifier-free guidance therefore evaluates
+  the backbone twice per step.  Any backbone can opt in by setting
+  ``conditioning_dim``.
 - **MACE backbone** (``--model MACE``, install with ``agedi[mace]``), built from
   the blocks of ``mace-torch`` and always trained from scratch, so that it sees
   the same data as the other backbones.  Features up to l=2 are passed between
@@ -26,13 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compared with ``MACE.n_active_parameters()``.
 - **UMA backbone** (``--model UMA`` or ``--model UMA-frozen``, needs
   ``fairchem-core``): Meta's pretrained universal model as a fine-tuned or frozen
-  trunk, followed by a trainable projection to ``feature_size``.  The weights are
+  trunk.  ``feature_size`` is the width of the score heads.  The weights are
   downloaded by fairchem after accepting the FAIR Chemistry License on Hugging
   Face, or read from the path in ``AGEDI_UMA_CHECKPOINT``.  AGeDi checkpoints
   contain the trunk, so sharing them falls under that licence.  Install
   ``fairchem-core`` in an environment of its own: it needs newer versions of torch
   and e3nn than AGeDi is locked to and than ``agedi[mace]`` allows.  For that
   reason there is no ``agedi[uma]`` extra.
+- Score heads for MACE and UMA modelled on direct force prediction
+  (``agedi.models.equivariant_heads``).  They read the features of every degree,
+  for MACE also of every layer, and do one more round of message passing in which
+  the diffusion time takes part.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 

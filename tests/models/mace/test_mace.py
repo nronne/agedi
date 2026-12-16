@@ -9,6 +9,7 @@ from agedi.api._registry import _build_score_components
 from agedi.data import AtomsGraph
 from agedi.models import ScoreModel
 from agedi.models.conditionings import TimeConditioning
+from agedi.models.graph_translator import degree_key
 
 # Not importorskip: importing mace itself changes the environment, see below.
 if importlib.util.find_spec("mace") is None:
@@ -52,6 +53,14 @@ def run(model, atoms_list, time=0.3):
     batch.time = torch.full((batch.num_nodes, 1), time, dtype=torch.double)
     out = model(batch)
     return out.pos_score.detach(), out.x_score.detach()
+
+
+def to_batch(atoms_list):
+    batch = Batch.from_data_list(
+        [AtomsGraph.from_atoms(a, 5.0, torch.double) for a in atoms_list]
+    )
+    batch.time = torch.full((batch.num_nodes, 1), 0.3, dtype=torch.double)
+    return batch
 
 
 def rotation():
@@ -189,6 +198,24 @@ def test_hidden_degree_two_features_reach_the_score(model):
     assert not torch.allclose(run(model, structures())[0], before)
 
 
+@pytest.mark.parametrize("head", [0, 1])
+def test_every_layer_and_degree_reaches_every_head(model, head):
+    batch = to_batch(structures())
+    translated = model.translator.translate_input(batch)
+    features = model.representation(translated)
+    keys = [degree_key(degree) for degree in range(3)]
+    n = model.representation.n_atom_basis
+    for key in keys:
+        assert features[key].shape[-1] == 2 * n
+        features[key] = features[key].detach().requires_grad_()
+
+    time = torch.zeros(batch.num_nodes, 2, dtype=torch.double)
+    scalars = torch.cat([features[keys[0]], time], dim=1)
+    score = model.heads[head]({**features, keys[0]: scalars})
+    for grad in torch.autograd.grad(score.square().sum(), [features[k] for k in keys]):
+        assert (grad.flatten(0, -2).abs().amax(0) > 0).all()
+
+
 def test_active_parameters_are_those_with_a_gradient(model):
     # Without the single-atom crystal: its inversion symmetry makes the gradient of
     # the odd-degree weights of its element vanish.
@@ -218,9 +245,8 @@ def test_features_stay_bounded_for_close_atoms(model):
     translated = model.translator.translate_input(batch, positions=batch.pos / 3)
     out = model.representation(translated)
 
-    n = model.representation.n_atom_basis
     for features in (out["scalar_representation"], out["vector_representation"]):
-        mean_square = features.flatten(1).square().sum(1) / n
+        mean_square = features.flatten(1).square().sum(1) / features.shape[-1]
         assert mean_square.max() > 0.1 and mean_square.max() <= 1
 
 

@@ -13,9 +13,14 @@ Deviations from the reference implementation:
   sizes, so sums over neighbours are divided by ``sqrt(avg_num_neighbors)``.
 * The per-edge vector outputs keep ``n_atom_basis`` channels and are summed
   onto the atoms inside the backbone; the score head then combines the channels.
-  This keeps the output a per-atom representation and lets the diffusion time,
-  which AGeDi concatenates to the representation, act on the directional terms.
+  This keeps the output a per-atom representation.
 * The energy branch of the output blocks is left out, as nothing reads it.
+* MatterGen also gives the edges their angles to the lattice vectors, to predict
+  the lattice.  That is left out: it would make the output depend on the
+  orientation of a cluster in its box.
+
+As in MatterGen, the diffusion time enters through a linear layer on the atom
+embeddings, see :class:`~agedi.models.input_conditioning.InputConditioning`.
 """
 
 import math
@@ -36,6 +41,7 @@ from agedi.models.graph_translator import (
     VECTOR,
     Z,
 )
+from agedi.models.input_conditioning import InputConditioning
 
 INV_SQRT_2 = 1 / math.sqrt(2)
 
@@ -362,7 +368,7 @@ class EdgeOutput(nn.Module):
     def __init__(self, emb: int, emb_rbf: int) -> None:
         """Initialise the block."""
         super().__init__()
-        self.mlp = nn.Sequential(Dense(emb, emb), *_residual_stack(2, emb))
+        self.mlp = nn.Sequential(Dense(emb, emb), *_residual_stack(3, emb))
         self.rbf = Dense(emb_rbf, emb, activation=False)
 
     def forward(self, m: torch.Tensor, rbf_emb: torch.Tensor) -> torch.Tensor:
@@ -403,6 +409,9 @@ class GemNet(nn.Module):
         square root; it sets the scale of the activations only.
     max_z : int
         Number of element embeddings, including index 0 for masked atoms.
+    conditioning_dim : int
+        Total size of the conditionings, such as the diffusion time, that are mixed
+        into the atom embeddings.  With 0 the backbone is not conditioned.
     """
 
     def __init__(
@@ -417,6 +426,7 @@ class GemNet(nn.Module):
         emb_cbf: int = 16,
         avg_num_neighbors: float = 30.0,
         max_z: int = 101,
+        conditioning_dim: int = 0,
     ) -> None:
         """Initialise the backbone."""
         super().__init__()
@@ -432,6 +442,7 @@ class GemNet(nn.Module):
         self.emb_cbf = emb_cbf
         self.avg_num_neighbors = float(avg_num_neighbors)
         self.max_z = max_z
+        self.conditioning_dim = conditioning_dim
         self.sum_scale = self.avg_num_neighbors**-0.5
 
         self.cutoff_fn = PolynomialEnvelope(cutoff)
@@ -440,6 +451,8 @@ class GemNet(nn.Module):
 
         self.embedding = nn.Embedding(max_z, n_atom_basis)
         nn.init.uniform_(self.embedding.weight, -math.sqrt(3), math.sqrt(3))
+        if conditioning_dim:
+            self.conditioning = InputConditioning(n_atom_basis, conditioning_dim)
         self.edge_embedding = EdgeEmbedding(n_atom_basis, n_rbf, n_atom_basis)
         self.interactions = nn.ModuleList(
             [
@@ -473,6 +486,7 @@ class GemNet(nn.Module):
             "emb_cbf": self.emb_cbf,
             "avg_num_neighbors": self.avg_num_neighbors,
             "max_z": self.max_z,
+            "conditioning_dim": self.conditioning_dim,
         }
 
     @staticmethod
@@ -504,6 +518,8 @@ class GemNet(nn.Module):
         rbf_emb = self.rbf_embedding(rbf)
 
         h = self.embedding(batch[Z])
+        if self.conditioning_dim:
+            h = self.conditioning(h, batch)
         m = self.edge_embedding(h, rbf, idx_i, idx_j)
         edge_features = self.outputs[0](m, rbf_emb)
         for interaction, output in zip(self.interactions, self.outputs[1:]):

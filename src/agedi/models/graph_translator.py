@@ -21,6 +21,17 @@ IDX_M = "_idx_m"
 N_ATOMS = "_n_atoms"
 SCALAR = "scalar_representation"
 VECTOR = "vector_representation"
+CONDITIONING = "conditioning"
+
+
+def degree_key(degree: int) -> str:
+    """Return the key of the features of *degree*, ``(n, 2 * degree + 1, channels)``.
+
+    Scalars are stored without the component axis, as ``(n, channels)``.
+    """
+    if degree < 2:
+        return (SCALAR, VECTOR)[degree]
+    return f"degree_{degree}_representation"
 
 
 class GraphTranslator(Translator):
@@ -29,7 +40,8 @@ class GraphTranslator(Translator):
     The backbone receives the dictionary and returns it with
     ``"scalar_representation"`` of shape ``(n_nodes, n_features)`` and,
     optionally, ``"vector_representation"`` of shape
-    ``(n_nodes, 3, n_features)`` added.
+    ``(n_nodes, 3, n_features)`` added.  Higher degrees go under
+    :func:`degree_key`, without leaving out a degree in between.
 
     The vector from atom ``i`` to its neighbour ``j`` along an edge is
     ``R[idx_j] - R[idx_i] + offsets``.
@@ -90,17 +102,23 @@ class GraphTranslator(Translator):
         self, batch: AtomsGraph, out: Dict[str, torch.Tensor]
     ) -> Representation:
         """Read the representation from the output of the backbone."""
-        vector = out.get(VECTOR)
-        return Representation(
-            scalar=out[SCALAR].unsqueeze(2),
-            vector=vector.permute(0, 2, 1) if vector is not None else None,
-        )
+        features = {0: out[SCALAR].unsqueeze(2)}
+        while (key := degree_key(len(features))) in out:
+            features[len(features)] = out[key].transpose(1, 2)
+        return Representation(irreps=features)
 
     def _translate_representation(
         self, rep: Representation, translated_batch: Dict[str, torch.Tensor]
     ) -> Dict[str, torch.Tensor]:
         """Add a (conditioned) representation to a translated batch."""
         translated_batch[SCALAR] = rep.scalar.squeeze(2)
-        if rep.vector is not None:
-            translated_batch[VECTOR] = rep.vector.permute(0, 2, 1)
+        for degree in rep.degrees[1:]:
+            translated_batch[degree_key(degree)] = rep[degree].transpose(1, 2)
+        return translated_batch
+
+    def add_conditioning(
+        self, translated_batch: Dict[str, torch.Tensor], conditioning: torch.Tensor
+    ) -> Dict[str, torch.Tensor]:
+        """Add a conditioning ``(n_nodes, dim)`` for the backbone to read."""
+        translated_batch[CONDITIONING] = conditioning
         return translated_batch

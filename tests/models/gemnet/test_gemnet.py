@@ -130,6 +130,25 @@ def test_backbone_is_differentiable_in_positions(model):
     assert grad.isfinite().all() and grad.abs().max() > 0
 
 
+def test_positions_score_is_matter_gens_sum_of_edge_forces(model):
+    batch = Batch.from_data_list(
+        [AtomsGraph.from_atoms(a, 5.0, torch.double) for a in structures()]
+    )
+    batch.time = torch.full((batch.num_nodes, 1), 0.3, dtype=torch.double)
+    outputs = []
+    for block in model.representation.outputs:
+        block.register_forward_hook(lambda module, args, out: outputs.append(out))
+    score = model(batch).pos_score
+
+    head = model.heads[0].net.linear.weight[0]
+    forces = sum(out @ head for out in outputs) * model.representation.sum_scale
+    i, j = batch.edge_index
+    vec = batch.pos[j] - batch.pos[i] + batch.shift_vectors
+    vec = vec / vec.norm(dim=1, keepdim=True)
+    expected = torch.zeros_like(score).index_add_(0, i, forces.unsqueeze(1) * vec)
+    torch.testing.assert_close(score, expected)
+
+
 def test_unknown_head_is_rejected():
     with pytest.raises(ValueError, match="no score head"):
         _build_score_components(NAME, 5.0, ("nope",), 16, 1, 18, 8)

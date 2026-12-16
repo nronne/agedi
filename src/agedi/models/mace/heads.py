@@ -1,9 +1,12 @@
-from agedi.models.graph_heads import GatedVectorScore, LinearTypesScore
+from agedi.models.equivariant_heads import (
+    EquivariantPositionsScore,
+    EquivariantTypesScore,
+)
 
 
-class PositionsScore(GatedVectorScore):
-    """Positions score as a gated sum of the l=1 features of MACE."""
+class PositionsScore(EquivariantPositionsScore):
+    """Positions score from the features of every degree of all layers of MACE."""
 
 
-class TypesScore(LinearTypesScore):
-    """Types score: a zero-initialised linear map of the scalar features."""
+class TypesScore(EquivariantTypesScore):
+    """Types score from the features of every degree of all layers of MACE."""

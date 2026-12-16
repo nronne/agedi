@@ -685,7 +685,33 @@ Custom model backends
 
 AGeDi ships with the ``"PaiNN"`` (SchNetPack), ``"GemNet"``, ``"CSPNet"``,
 ``"MACE"`` (``agedi[mace]``), and ``"UMA"`` / ``"UMA-frozen"`` (``fairchem-core``)
-backends.  You can register
+backends.
+
+.. list-table:: Score heads of the built-in backends
+   :header-rows: 1
+
+   * - Backend
+     - Positions
+     - Types
+     - Diffusion time enters
+   * - PaiNN
+     - Gated equivariant blocks
+     - Linear
+     - In the heads
+   * - GemNet
+     - Direct edge forces, as in MatterGen
+     - Linear
+     - In the backbone
+   * - CSPNet
+     - Linear, as in DiffCSP
+     - Linear
+     - In the backbone
+   * - MACE, UMA
+     - Direct-force message passing on all degrees
+     - Message passing on all degrees
+     - In the heads
+
+You can register
 your own GNN backbone via :func:`~agedi.functional.register_model`:
 
 .. code-block:: python
