@@ -30,10 +30,9 @@ def _require_backbone_input(model: str, conditioning_input: str) -> None:
 
 
 def _generates_cell(heads: Sequence[Union[str, "Noiser"]]) -> bool:
-    """Whether *heads* contains a ``Cell`` noiser that is not frozen."""
+    """Whether one of *heads*, names or noisers, changes the unit cell."""
     return any(
-        getattr(head, "_key", head) in ("cell", "Cell")
-        and not getattr(head, "is_frozen", False)
+        head in ("cell", "Cell") if isinstance(head, str) else head.generates_cell
         for head in heads
     )
 
@@ -95,7 +94,7 @@ def _build_heads(
         elif key == "frac" and fractional is not None:
             built.append(fractional())
         elif key == "cell" and cell is not None:
-            if getattr(head, "is_frozen", False):
+            if not isinstance(head, str) and head.is_frozen:
                 built.append(FrozenCellScore())
             else:
                 built.append(cell(dof=getattr(head, "dof", "full")))

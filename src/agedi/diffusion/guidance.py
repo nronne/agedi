@@ -475,8 +475,8 @@ def call_with_elements(
     to : str
         ``"indices"`` or ``"atomic_numbers"``.
     """
-    method = {"indices": "encode_types", "atomic_numbers": "decode_types"}[to]
-    original = {n.key: batch[n.key] for n in noisers if hasattr(n, method)}
+    method = {"indices": "encode_state", "atomic_numbers": "decode_state"}[to]
+    original = {n.key: batch[n.key] for n in noisers if n.encodes_state}
     converted = {
         n.key: getattr(n, method)(batch[n.key]) for n in noisers if n.key in original
     }

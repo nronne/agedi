@@ -130,7 +130,7 @@ class Diffusion:
         if not set(self.noiser_keys) == set(self.score_keys):
             raise ValueError("Keys of noisers and score model heads do not match")
 
-        if self._generates_cell and "pos" in self.noiser_keys:
+        if self.generates_cell and any(n.requires_fixed_cell for n in self.noisers):
             raise ValueError(
                 "A Cell noiser cannot be combined with a Cartesian positions "
                 "noiser: changing the cell would move the atoms. Use "
@@ -147,12 +147,9 @@ class Diffusion:
         self._compiled_reverse_step = None
 
     @property
-    def _generates_cell(self) -> bool:
+    def generates_cell(self) -> bool:
         """Whether a noiser changes the unit cell."""
-        return any(
-            noiser.key == "cell" and not getattr(noiser, "is_frozen", False)
-            for noiser in self.noisers
-        )
+        return any(noiser.generates_cell for noiser in self.noisers)
 
     @property
     def device(self) -> torch.device:
@@ -558,7 +555,7 @@ class Diffusion:
             setattr(graph, k, v)
 
         # The cell goes first, since positions are drawn relative to it.
-        for noiser in sorted(self.noisers[::-1], key=lambda n: n.key != "cell"):
+        for noiser in sorted(self.noisers[::-1], key=lambda n: not n.acts_on_cell):
             noiser.initialize_graph(graph)
 
         if template is not None:
@@ -625,27 +622,11 @@ class Diffusion:
         values = {"x": template.x, "pos": template.pos}
 
         for noiser in self.noisers[::-1]:
-            key = noiser.key
-            if key == "frac":
-                frozen = masks.get("pos")
-                if frozen is not None:
-                    prior = template.frac_to_pos(noiser.prior.get_callable(template)())
-                    values["pos"] = torch.where(
-                        frozen.unsqueeze(1), values["pos"], prior.to(values["pos"])
-                    )
-                continue
-            if key not in values:
-                continue
-            frozen = masks.get(key)
-            value = values[key]
-            if hasattr(noiser, "encode_types"):
-                known = value if frozen is None else torch.where(frozen, value, 0)
-                value = noiser.encode_types(known)
-            if frozen is not None:
-                prior = noiser.prior.get_callable(template)()
-                select = self._expand_mask_like(frozen, value)
-                value = torch.where(select, value, prior.to(value))
-            values[key] = value
+            key = noiser.modality
+            if key in values:
+                values[key] = noiser.template_values(
+                    template, values[key], masks.get(key)
+                )
 
         return masks, values
 
@@ -1697,14 +1678,12 @@ class Diffusion:
             if atomic_numbers is None and "x" not in self.noiser_keys:
                 atomic_numbers = _formula_atoms.get_atomic_numbers().tolist()
 
-        if self._generates_cell:
+        if self.generates_cell:
             if template is not None:
                 raise ValueError(
                     "Templates are not supported by models that generate the cell."
                 )
-            if cell is not None and any(
-                getattr(n, "dof", None) == "full" for n in self.noisers
-            ):
+            if cell is not None and not all(n.accepts_cell for n in self.noisers):
                 raise ValueError("This model generates the cell; do not pass one.")
             if compile:
                 raise ValueError(
@@ -1795,10 +1774,9 @@ class Diffusion:
         _pbc_all_false = pbc is not None and not any(pbc)
         _cell_not_needed = _pbc_all_false
 
+        generated = {noiser.modality for noiser in self.noisers}
         for key in ["pos", "x", "cell", "n_atoms"]:
-            if key not in kwargs and key not in self.noiser_keys:
-                if key == "pos" and "frac" in self.noiser_keys:
-                    continue
+            if key not in kwargs and key not in generated:
                 if key == "cell" and _cell_not_needed:
                     continue
                 raise ValueError(
@@ -1976,7 +1954,7 @@ class Diffusion:
         if ff_guidance is None:
             ff_guidance = ForcefieldGuidanceConfig()
 
-        if self._generates_cell:
+        if self.generates_cell:
             raise ValueError(
                 "inpaint() does not support models that generate the cell."
             )

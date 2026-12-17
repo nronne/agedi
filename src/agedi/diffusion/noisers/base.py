@@ -37,6 +37,19 @@ class Noiser(ABC, torch.nn.Module):
     #: :func:`~agedi.functional.create_diffusion` must not be applied.
     fixed_parameterization: ClassVar[bool] = False
 
+    # What the rest of the package needs to know about a noiser.  Override these in
+    # a custom noiser instead of relying on its key.
+
+    #: ``True`` if the noiser handles the unit cell, even when it leaves it fixed.
+    #: Such noisers come first wherever the order matters, since the positions
+    #: depend on the cell.
+    acts_on_cell: ClassVar[bool] = False
+
+    #: ``True`` if the diffused values differ from those of finished structures, as
+    #: the indices of a ``type_map`` do from atomic numbers.  The last step of such a
+    #: noiser settles and converts them; see :meth:`encode_state`.
+    encodes_state: ClassVar[bool] = False
+
     _registry: ClassVar[Dict[str, "Callable[..., Noiser]"]] = {}  # type: ignore[name-defined]
 
     def __init__(
@@ -192,17 +205,83 @@ class Noiser(ABC, torch.nn.Module):
         """
         return self._noise(batch)
 
+    @property
+    def modality(self) -> str:
+        """The part of the structure this noiser generates: ``"pos"``, ``"x"``, ...
+
+        The key by default.  Noisers that describe the same part in other coordinates
+        override it, as fractional positions do.
+        """
+        return self.key
+
+    @property
+    def is_frozen(self) -> bool:
+        """Whether this noiser leaves its attribute untouched."""
+        return False
+
+    @property
+    def generates_cell(self) -> bool:
+        """Whether this noiser changes the unit cell."""
+        return self.acts_on_cell and not self.is_frozen
+
+    @property
+    def accepts_cell(self) -> bool:
+        """Whether a cell given by the user has any use in sampling."""
+        return True
+
+    @property
+    def requires_fixed_cell(self) -> bool:
+        """Whether the diffused values lose their meaning when the cell changes.
+
+        By default that is assumed of Cartesian positions.
+        """
+        return self.key == "pos"
+
+    def encode_state(self, value: torch.Tensor) -> torch.Tensor:
+        """Convert values of a finished structure to those that are diffused."""
+        return value
+
+    def decode_state(self, value: torch.Tensor) -> torch.Tensor:
+        """Convert diffused values to those of a finished structure."""
+        return value
+
     def decode_frame(self, graph: AtomsGraph) -> None:
         """Convert an unfinished trajectory frame to its output form, in place.
-
-        For noisers whose internal representation differs from the one in the
-        returned structures.  Does nothing by default.
 
         Parameters
         ----------
         graph: AtomsGraph
             A single structure, recorded before the final denoising step.
         """
+        if self.encodes_state:
+            graph[self.key] = self.decode_state(graph[self.key])
+
+    def template_values(
+        self,
+        template: AtomsGraph,
+        value: torch.Tensor,
+        frozen: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Return the start values of the atoms of a template.
+
+        Parameters
+        ----------
+        template : AtomsGraph
+            The template.
+        value : torch.Tensor
+            Its values of :attr:`modality`.
+        frozen : torch.Tensor or None
+            Mask of the atoms that keep their value.  The others start from the
+            prior.  ``None`` if all atoms keep it.
+        """
+        if frozen is None:
+            return value
+        prior = self._template_prior(template).to(value)
+        return torch.where(frozen.view(-1, *[1] * (value.dim() - 1)), value, prior)
+
+    def _template_prior(self, template: AtomsGraph) -> torch.Tensor:
+        """Draw values of :attr:`modality` for all atoms of a template."""
+        return self.prior.get_callable(template)()
 
     def denoise(self, batch: AtomsGraph, delta_t: float, last: bool) -> AtomsGraph:
         """Denoises the attribute of the atomistic structure.

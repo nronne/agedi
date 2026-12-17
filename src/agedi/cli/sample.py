@@ -336,12 +336,9 @@ def sample(path: str, **kwargs) -> None:
     if kwargs["formula"]:
         sample_kwargs["formula"] = kwargs["formula"]
 
-    generates_cell = any(
-        noiser.key == "cell" and not noiser.is_frozen for noiser in diffusion.noisers
-    )
     if (
         cell is None
-        and not generates_cell
+        and not diffusion.generates_cell
         and "template" not in sample_kwargs
         and not kwargs["non_periodic"]
     ):

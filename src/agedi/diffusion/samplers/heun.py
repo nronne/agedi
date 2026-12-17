@@ -121,7 +121,7 @@ class HeunSampler(Sampler):
         # Restore original SDE states through the setters, so that positions,
         # fractional coordinates and cell stay consistent.  The cell goes
         # first: setting it moves the atoms.
-        for n in sorted(sde_noisers, key=lambda n: n.key != "cell"):
+        for n in sorted(sde_noisers, key=lambda n: not n.acts_on_cell):
             setattr(batch, n.key, original_states[n.key])
         batch.add_batch_attr("time", t_current, type="node")
 

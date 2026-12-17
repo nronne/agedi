@@ -75,6 +75,7 @@ class Cell(Noiser):
     """
 
     _key = "cell"
+    acts_on_cell = True
 
     def __init__(
         self,
@@ -129,6 +130,11 @@ class Cell(Noiser):
     def is_frozen(self) -> bool:
         """Whether this noiser leaves the cell untouched."""
         return self.dof == "frozen"
+
+    @property
+    def accepts_cell(self) -> bool:
+        """Whether a given cell is used, if only for the length of c."""
+        return self.dof != "full"
 
     # ------------------------------------------------------------------
     # Rescaled coordinates, in which the process is a standard VP diffusion

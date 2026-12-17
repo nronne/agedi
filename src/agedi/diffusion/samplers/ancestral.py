@@ -58,7 +58,7 @@ class AncestralSampler(Sampler):
         if corrector_steps < 0 or snr_positions < 0 or snr_cell < 0:
             raise ValueError("corrector_steps and the snr values must not be negative.")
         self.corrector_steps = corrector_steps
-        self.snr = {"pos": snr_positions, "frac": snr_positions, "cell": snr_cell}
+        self.snr = {"pos": snr_positions, "cell": snr_cell}
         self.max_step_size = max_step_size
 
     def step(
@@ -72,9 +72,9 @@ class AncestralSampler(Sampler):
         for _ in range(self.corrector_steps):
             batch = self.score_fn(batch)
             for noiser in self.noisers[::-1]:
-                if noiser.key in self.snr:
+                if noiser.modality in self.snr:
                     batch = noiser.langevin_correction(
-                        batch, dt, self.snr[noiser.key], self.max_step_size
+                        batch, dt, self.snr[noiser.modality], self.max_step_size
                     )
             batch.wrap_positions()
             self._check_finite(batch, "Langevin corrector step")

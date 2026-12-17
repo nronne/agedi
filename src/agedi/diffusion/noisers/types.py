@@ -148,6 +148,7 @@ class Types(Noiser):
     """
 
     _key = "x"
+    encodes_state = True
 
     def __init__(
         self,
@@ -224,7 +225,7 @@ class Types(Noiser):
             hparams["type_map"] = self._type_map
         return hparams
 
-    def encode_types(self, numbers: torch.Tensor) -> torch.Tensor:
+    def encode_state(self, numbers: torch.Tensor) -> torch.Tensor:
         """Convert atomic numbers to the indices this noiser diffuses over.
 
         Parameters
@@ -253,10 +254,10 @@ class Types(Noiser):
             )
         return self._lookup(self._atomic_to_compact, numbers)
 
-    def decode_types(self, types: torch.Tensor) -> torch.Tensor:
+    def decode_state(self, types: torch.Tensor) -> torch.Tensor:
         """Convert the indices this noiser diffuses over to atomic numbers.
 
-        The inverse of :meth:`encode_types`; masked atoms become 0.
+        The inverse of :meth:`encode_state`; masked atoms become 0.
         """
         if self._type_map is None:
             return types
@@ -306,9 +307,19 @@ class Types(Noiser):
 
         return batch
 
-    def decode_frame(self, graph: AtomsGraph) -> None:
-        """Convert compact indices to atomic numbers; undecided atoms stay 0."""
-        graph[self.key] = self.decode_types(graph[self.key])
+    def template_values(
+        self,
+        template: AtomsGraph,
+        value: torch.Tensor,
+        frozen: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Return the start elements of the atoms of a template, as diffused.
+
+        See :meth:`~agedi.diffusion.noisers.Noiser.template_values`.
+        """
+        # Atoms that are generated may have elements unknown to the model.
+        known = value if frozen is None else torch.where(frozen, value, 0)
+        return super().template_values(template, self.encode_state(known), frozen)
 
     def _denoise(self, batch: AtomsGraph, delta_t: float, last: bool) -> AtomsGraph:
         """Denoises the attribute of the atomistic structure.
@@ -402,7 +413,7 @@ class Types(Noiser):
 
         if last:
             # Atomic numbers, so that batch.to_atoms() produces valid ASE Atoms objects.
-            batch[self.key] = self.decode_types(new_types)
+            batch[self.key] = self.decode_state(new_types)
 
         return batch
 

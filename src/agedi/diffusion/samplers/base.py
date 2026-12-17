@@ -101,7 +101,7 @@ class Sampler(abc.ABC):
         if not last:
             return self.score_fn(batch), noisers
         batch = call_with_elements(self.score_fn, batch, noisers, to="indices")
-        return batch, [n for n in noisers if not hasattr(n, "encode_types")]
+        return batch, [n for n in noisers if not n.encodes_state]
 
     def _reset_pending(self) -> None:
         """Clear frame-capture state.  Call at the top of every :meth:`step`."""

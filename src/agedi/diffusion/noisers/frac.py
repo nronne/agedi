@@ -87,6 +87,15 @@ class FractionalPositions(PositionsNoiser):
             hparams.pop(name)
         return hparams
 
+    @property
+    def modality(self) -> str:
+        """Fractional coordinates describe the positions."""
+        return "pos"
+
+    def _template_prior(self, template: AtomsGraph) -> torch.Tensor:
+        """Draw Cartesian positions for all atoms of a template."""
+        return template.frac_to_pos(super()._template_prior(template))
+
     @staticmethod
     def _atom_scale(batch: AtomsGraph) -> torch.Tensor:
         """Per-atom factor ``n^(-1/3)``, shape ``(n_atoms, 1)``."""
