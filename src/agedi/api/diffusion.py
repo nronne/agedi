@@ -223,7 +223,7 @@ def create_diffusion(
 
     # Build noiser objects first so that the TypesScore head can inherit the
     # correct n_classes from the Types noiser (via the object-based fallback
-    # in _painn_factory).
+    # in the PaiNN factory).
     noiser_modules = _build_noisers(noisers, sde=sde, type_map=type_map, prediction_type=prediction_type, sampler=sampler, loss_weighting=loss_weighting, cell_kwargs=cell_kwargs)
 
     translator, representation, heads = _build_score_components(
