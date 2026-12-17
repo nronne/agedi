@@ -1093,7 +1093,10 @@ class Diffusion:
                 _sampler.regressor_fn = _counted_regressor_fn
 
         if save_trajectory:
+            from agedi.diffusion.samplers.base import decode_frame
+
             path = []
+            active_noisers = self.noisers if _sampler is None else _sampler.noisers
 
         if progress_bar:
             iterator = tqdm(range(steps))
@@ -1102,7 +1105,9 @@ class Diffusion:
 
         for i in iterator:
             if save_trajectory:
-                path.append(batch.to_data_list())
+                frame = batch.to_data_list()
+                decode_frame(frame, active_noisers)
+                path.append(frame)
 
             # Through the setter, so that fully frozen atoms sit at t=0 exactly
             # as they do in training.

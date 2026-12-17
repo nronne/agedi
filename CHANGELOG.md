@@ -139,6 +139,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warning. Results of structures within the limit are unchanged.
 - Passing an ASE `Atoms` template without `confinement` no longer raises an
   `IndexError`.
+- Saved trajectories of `Types` models with a reduced element list (all models
+  trained with `agedi train`) show the correct elements in every frame.  All
+  frames but the last contained internal indices instead of atomic numbers.
+  The sampled structures themselves were not affected.
 
 ## [1.5.0] - 2026-08-24
 
