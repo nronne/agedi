@@ -178,6 +178,3 @@ Limitations
 - Templates, inpainting, confinement and ``compile=True`` are not available
   when the cell is generated.
 - Left-handed cells are trained on as their mirror image, as in MatterGen.
-- The samplers ``pc``, ``ddim`` and ``heun_ode`` do not work with ``Types``
-  models that have a reduced element list, which includes all models trained
-  with ``agedi train``.  This is not specific to generated cells.
