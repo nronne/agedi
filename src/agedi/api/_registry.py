@@ -407,11 +407,7 @@ def _painn_factory(
     )
     # Diffusing the cell visits very dense structures, which need normalised
     # features.  Other models keep the plain network.
-    painn = spk.representation.PaiNN
-    for head in heads:
-        is_cell = getattr(head, "_key", head) in ("cell", "Cell")
-        if is_cell and not getattr(head, "is_frozen", False):
-            painn = NormalizedPaiNN
+    painn = NormalizedPaiNN if _generates_cell(heads) else spk.representation.PaiNN
     kwargs = {}
     if conditioning_input == "backbone":
         if painn is not NormalizedPaiNN:
@@ -500,11 +496,22 @@ def _require_backbone_input(model: str, conditioning_input: str) -> None:
         )
 
 
+def _generates_cell(heads: Sequence[Union[str, "Noiser"]]) -> bool:
+    """Whether *heads* contains a ``Cell`` noiser that is not frozen."""
+    return any(
+        getattr(head, "_key", head) in ("cell", "Cell")
+        and not getattr(head, "is_frozen", False)
+        for head in heads
+    )
+
+
 def _build_heads(
     heads: Sequence[Union[str, "Noiser"]],
     model: str,
     positions: Callable[[], "Head"],
     types: Callable[..., "Head"],
+    fractional: Optional[Callable[[], "Head"]] = None,
+    cell: Optional[Callable[..., "Head"]] = None,
 ) -> List["Head"]:
     """Build the score head of every noiser in *heads*.
 
@@ -516,12 +523,17 @@ def _build_heads(
         Name of the backbone, for the error message.
     positions, types : Callable
         Build the respective head.  *types* takes ``n_classes``.
+    fractional, cell : Callable, optional
+        The same for fractional positions and the cell, for backbones that have
+        these heads.  *cell* takes ``dof``.
 
     Returns
     -------
     List[Head]
         One head per entry of *heads*.
     """
+    from agedi.models.graph_heads import FrozenCellScore
+
     names = {
         "Positions": "pos",
         "CellPositions": "pos",
@@ -529,6 +541,10 @@ def _build_heads(
         "positions": "pos",
         "cell_positions": "pos",
         "confined_cell_positions": "pos",
+        "FractionalPositions": "frac",
+        "fractional_positions": "frac",
+        "Cell": "cell",
+        "cell": "cell",
         "Types": "x",
         "types": "x",
     }
@@ -539,6 +555,13 @@ def _build_heads(
             built.append(positions())
         elif key == "x":
             built.append(types(n_classes=getattr(head, "n_classes", 100)))
+        elif key == "frac" and fractional is not None:
+            built.append(fractional())
+        elif key == "cell" and cell is not None:
+            if getattr(head, "is_frozen", False):
+                built.append(FrozenCellScore())
+            else:
+                built.append(cell(dof=getattr(head, "dof", "full")))
         else:
             raise ValueError(f"Model '{model}' has no score head for '{head}'")
     return built
@@ -548,8 +571,7 @@ def _build_equivariant_heads(
     heads: Sequence[Union[str, "Noiser"]],
     model: str,
     representation: "torch.nn.Module",
-    positions: type,
-    types: type,
+    module: "ModuleType",
     conditioning_dim: int,
     hidden_dim: int,
     n_rbf: int,
@@ -564,8 +586,9 @@ def _build_equivariant_heads(
         Name of the backbone, for the error message.
     representation : nn.Module
         The backbone.
-    positions, types : type
-        Subclasses of the heads in :mod:`agedi.models.equivariant_heads`.
+    module : module
+        The subpackage of the backbone, which has a subclass of every head in
+        :mod:`agedi.models.equivariant_heads`.
     conditioning_dim : int
         Total size of the conditionings, which are appended to the scalars.
     hidden_dim, n_rbf : int
@@ -582,12 +605,15 @@ def _build_equivariant_heads(
         "hidden_dim": hidden_dim,
         "cutoff": representation.cutoff,
         "n_rbf": n_rbf,
+        "bound_sums": _generates_cell(heads),
     }
     return _build_heads(
         heads,
         model,
-        positions=lambda: positions(**kwargs),
-        types=lambda n_classes: types(n_classes=n_classes, **kwargs),
+        positions=lambda: module.PositionsScore(**kwargs),
+        types=lambda n_classes: module.TypesScore(n_classes=n_classes, **kwargs),
+        fractional=lambda: module.FractionalPositionsScore(**kwargs),
+        cell=lambda dof: module.CellScore(dof=dof, **kwargs),
     )
 
 
@@ -603,6 +629,8 @@ def _gemnet_factory(
     """Factory for the GemNet-dT score model backend."""
     _require_backbone_input("GemNet", conditioning_input)
     from agedi.models.gemnet import (
+        CellScore,
+        FractionalPositionsScore,
         GemNet,
         GemNetTranslator,
         PositionsScore,
@@ -615,12 +643,15 @@ def _gemnet_factory(
         cutoff=cutoff,
         n_rbf=n_rbf,
         conditioning_dim=head_dim - feature_size,
+        lattice=_generates_cell(heads),
     )
     built = _build_heads(
         heads,
         "GemNet",
         positions=lambda: PositionsScore(feature_size),
         types=lambda n_classes: TypesScore(feature_size, n_classes=n_classes),
+        fractional=lambda: FractionalPositionsScore(feature_size),
+        cell=lambda dof: CellScore(feature_size),
     )
     return GemNetTranslator(), representation, built
 
@@ -645,6 +676,8 @@ def _cspnet_factory(
     from agedi.models.cspnet import (
         CSPNet,
         CSPNetTranslator,
+        CellScore,
+        FractionalPositionsScore,
         PositionsScore,
         TypesScore,
     )
@@ -661,6 +694,8 @@ def _cspnet_factory(
         "CSPNet",
         positions=lambda: PositionsScore(feature_size),
         types=lambda n_classes: TypesScore(feature_size, n_classes=n_classes),
+        fractional=lambda: FractionalPositionsScore(feature_size),
+        cell=lambda dof: CellScore(feature_size, dof=dof),
     )
     return CSPNetTranslator(), representation, built
 
@@ -678,11 +713,11 @@ def _mace_factory(
     conditioning_input: str = "heads",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the MACE score model backend (randomly initialised)."""
-    from agedi.models.mace import MACE, MACETranslator, PositionsScore, TypesScore
+    from agedi.models import mace
 
     conditioning_dim = head_dim - feature_size
     backbone_dim = conditioning_dim if conditioning_input == "backbone" else 0
-    representation = MACE(
+    representation = mace.MACE(
         n_atom_basis=feature_size,
         n_interactions=n_blocks,
         cutoff=cutoff,
@@ -693,13 +728,12 @@ def _mace_factory(
         heads,
         "MACE",
         representation,
-        PositionsScore,
-        TypesScore,
+        mace,
         conditioning_dim=conditioning_dim - backbone_dim,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )
-    return MACETranslator(), representation, built
+    return mace.MACETranslator(), representation, built
 
 
 register_model("MACE", _mace_factory)
@@ -740,13 +774,13 @@ def uma_factory(
     """
     import os
 
-    from agedi.models.uma import UMA, PositionsScore, TypesScore, UMATranslator
+    from agedi.models import uma
 
     if checkpoint is None:
         checkpoint = os.environ.get("AGEDI_UMA_CHECKPOINT", "uma-s-1p2p1")
     conditioning_dim = head_dim - feature_size
     backbone_dim = conditioning_dim if conditioning_input == "backbone" else 0
-    representation = UMA.from_checkpoint(
+    representation = uma.UMA.from_checkpoint(
         checkpoint, task=task, trainable=trainable, conditioning_dim=backbone_dim
     )
     if cutoff != representation.cutoff:
@@ -759,13 +793,12 @@ def uma_factory(
         heads,
         "UMA",
         representation,
-        PositionsScore,
-        TypesScore,
+        uma,
         conditioning_dim=conditioning_dim - backbone_dim,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )
-    translator = UMATranslator(type_map=next((m for m in type_maps if m), None))
+    translator = uma.UMATranslator(type_map=next((m for m in type_maps if m), None))
     return translator, representation, built
 
 

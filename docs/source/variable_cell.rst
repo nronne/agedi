@@ -92,15 +92,15 @@ because the paper does not state them.
      - AGeDi
    * - Backbone
      - GemNet-dT
-     - PaiNN with normalised features.  Without normalisation, training
-       diverges on the dense cells that the diffusion visits.  Models with a
-       fixed cell keep plain PaiNN
+     - By default PaiNN with normalised features.  Without normalisation,
+       training diverges on the dense cells that the diffusion visits.  Models
+       with a fixed cell keep plain PaiNN.  For the others see
+       `Other backbones`_
    * - Cell score
      - Learned scalar per edge times the outer product of its direction, from
-       every layer
-     - The same, from the last layer only and averaged over edges (as in the
-       paper; the released code sums).  Plus a term from the pooled atom
-       features and the cell itself
+       every layer, averaged over edges
+     - With PaiNN the same, from the last layer only, plus a term from the
+       pooled atom features and the cell itself
    * - Element diffusion
      - D3PM with absorbing state
      - Score entropy with absorbing state, as in earlier AGeDi releases.  The
@@ -127,6 +127,50 @@ because the paper does not state them.
    * - ``inplane``, ``frozen``
      - Not available
      - AGeDi additions
+
+Other backbones
+---------------
+
+All built-in backbones can generate the cell.  GemNet and CSPNet use the score
+heads of the papers they come from, MACE and UMA ones written for AGeDi.
+
+**GemNet** has the heads of MatterGen.  The positions score is the sum of direct
+edge forces, converted to fractional coordinates.  The cell score is the one in the
+table above, from every layer.  As in MatterGen, the edges then also know their
+angles to the lattice vectors.  Three things keep training stable on badly
+distorted cells:
+
+- Sums over more than about 30 neighbours are scaled down to that number, where
+  MatterGen keeps the 50 nearest neighbours.
+- The conversion to fractional coordinates is damped for cells thinner than about
+  0.5 Å, where MatterGen divides by the cell.
+- The embeddings are smoothly bounded after every block.
+
+This cell score is built from edges only, so it is weak for a cell that has grown
+until few atoms are within the cutoff of each other.  A model that is not trained
+enough can then produce samples with a huge volume.  Check the volumes, and train
+longer if this happens.
+
+**CSPNet** has the heads of DiffCSP: linear maps from the atom features to the
+fractional score, and from their mean to a matrix that multiplies the cell.  The
+noise of AGeDi's cell is symmetric and relative to its size, unlike DiffCSP's.  The
+head therefore returns the symmetric part, for the cell divided by
+:math:`n^{1/3}`.
+
+**MACE and UMA** have heads modelled on the direct prediction of forces and
+stresses, with one more round of message passing on the features of all degrees.
+The positions score is converted to fractional coordinates in the same way as for
+GemNet.  The cell score is the sum of
+
+- the mean over the atoms of a symmetric tensor, made from degree-two features and
+  a scalar trace, and
+- :math:`a I + b S + c S^2 / \sqrt{1 + |S|^2}`, with the symmetric cell :math:`S`
+  divided by :math:`n^{1/3}` and learned functions *a*, *b* and *c* of the structure.
+  Through this term the score also pulls back cells in which no atoms are within the
+  cutoff.
+
+The pretrained UMA trunk has never seen structures as distorted as those that the
+diffusion of the cell visits.
 
 Limitations
 -----------

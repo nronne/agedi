@@ -2,10 +2,11 @@ from typing import Dict
 
 import torch
 
-from agedi.models.gemnet.gemnet import Dense
-from agedi.models.graph_heads import LinearTypesScore
-from agedi.models.graph_translator import VECTOR
+from agedi.models.gemnet.gemnet import LATTICE, Dense
+from agedi.models.graph_heads import LinearTypesScore, to_fractional
+from agedi.models.graph_translator import IDX_I, IDX_M, N_ATOMS, VECTOR
 from agedi.models.head import Head
+from agedi.utils.lattice import free_components
 
 
 class PositionsScore(Head):
@@ -42,6 +43,61 @@ class PositionsScore(Head):
     def _score(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
         """Predict the positions score, shape ``(n_nodes, 3)``."""
         return self.net(batch[VECTOR]).squeeze(-1)
+
+
+class FractionalPositionsScore(PositionsScore):
+    """Fractional positions score of MatterGen: direct forces over the cell."""
+
+    _key = "frac"
+
+    def _score(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """Predict the fractional score, shape ``(n_nodes, 3)``."""
+        return to_fractional(super()._score(batch), batch)
+
+
+class CellScore(Head):
+    r"""Cell score of MatterGen.
+
+    The mean over the edges of a structure of
+    :math:`\phi_{ij}\,\hat r_{ij}^T \hat r_{ij}`, where :math:`\phi_{ij}` adds up,
+    over all blocks, a linear map of per-edge features.  A backbone with
+    ``lattice=True`` provides these sums for every channel, so one linear map of
+    the channels remains, shared by the blocks as in :class:`PositionsScore`.
+
+    The result rotates with the structure.  It is the noise of the symmetric cell
+    in the orientation that :class:`~agedi.diffusion.noisers.Cell` gives it.
+
+    Parameters
+    ----------
+    input_dim : int
+        Number of channels.
+    """
+
+    _key = "cell"
+
+    def __init__(self, input_dim: int = 64, **kwargs) -> None:
+        """Initialise the head."""
+        super().__init__(**kwargs)
+        self.input_dim = input_dim
+        self.net = Dense(input_dim, 1, activation=False)
+
+    def get_hparams(self) -> Dict:
+        """Return hyperparameters for this head."""
+        return {**super().get_hparams(), "input_dim": self.input_dim}
+
+    def _score(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """Predict a symmetric matrix of shape ``(n_graphs, 3, 3)``."""
+        per_atom = self.net(batch[LATTICE]).squeeze(-1)
+        n_graphs = len(batch[N_ATOMS])
+        total = per_atom.new_zeros(n_graphs, 6).index_add(0, batch[IDX_M], per_atom)
+        n_edges = torch.bincount(batch[IDX_M][batch[IDX_I]], minlength=n_graphs)
+        values = total / n_edges.clamp(min=1).unsqueeze(-1)
+
+        rows, cols = free_components("full")
+        score = values.new_zeros(n_graphs, 3, 3)
+        score[:, rows, cols] = values
+        score[:, cols, rows] = values
+        return score
 
 
 class TypesScore(LinearTypesScore):

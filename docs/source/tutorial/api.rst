@@ -711,23 +711,31 @@ backends.
    * - Backend
      - Positions
      - Types
+     - Cell
      - Diffusion time enters by default
    * - PaiNN
      - Gated equivariant blocks
      - Linear
+     - Edge directions and pooled features
      - In the heads
    * - GemNet
      - Direct edge forces, as in MatterGen
      - Linear
+     - Edge directions, as in MatterGen
      - In the backbone
    * - CSPNet
      - Linear, as in DiffCSP
      - Linear
+     - Linear, as in DiffCSP
      - In the backbone
    * - MACE, UMA
      - Direct-force message passing on all degrees
      - Message passing on all degrees
+     - Message passing on all degrees, and the cell itself
      - In the heads
+
+All of them also have a head for the ``FractionalPositions`` noiser.  See
+:doc:`/variable_cell` for details.
 
 With ``conditioning_input="backbone"``, PaiNN, MACE and UMA also take the diffusion
 time, and any other conditioning, at the atom embeddings, so that every message
