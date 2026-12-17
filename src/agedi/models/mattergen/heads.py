@@ -5,11 +5,11 @@ from typing import Dict, Optional, Sequence
 import torch
 import torch.nn as nn
 
-from agedi.diffusion.noisers.types import LogLinearNoiseSchedule
 from agedi.models.graph_translator import CELL, IDX_M, SCALAR, VECTOR
 from agedi.models.head import Head
 from agedi.models.mattergen.network import LATTICE
 from agedi.models.mattergen.translator import TIME
+from agedi.utils.log_linear import log_linear_total_noise
 
 #: Added to the logits of excluded elements: a probability of about 1e-13.
 _EXCLUDED = -30.0
@@ -77,7 +77,7 @@ class TypesScore(Head):
         super().__init__(**kwargs)
         self.input_dim_scalar = input_dim_scalar
         self.n_classes = n_classes
-        self.schedule = LogLinearNoiseSchedule(eps)
+        self.eps = eps
         self.net = nn.Linear(input_dim_scalar, n_classes)
 
         self.allowed_elements = None
@@ -95,7 +95,7 @@ class TypesScore(Head):
             **super().get_hparams(),
             "input_dim_scalar": self.input_dim_scalar,
             "n_classes": self.n_classes,
-            "eps": self.schedule.eps,
+            "eps": self.eps,
             "allowed_elements": self.allowed_elements,
         }
 
@@ -106,6 +106,6 @@ class TypesScore(Head):
         if not self.training:
             logits = logits + self.penalty
         log_p = torch.log_softmax(logits, dim=-1)
-        sigma = self.schedule.total_noise(batch[TIME].view(-1, 1))
+        sigma = log_linear_total_noise(batch[TIME].view(-1, 1), self.eps)
         log_ratio = log_p - torch.log(torch.expm1(sigma))
         return torch.cat([torch.zeros_like(log_ratio[:, :1]), log_ratio], dim=-1)

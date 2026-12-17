@@ -132,7 +132,7 @@ def _build(config: Dict[str, Any]) -> "Agedi":
             loss_scaling=1.0,
         ),
         Types(
-            noise_schedule=LogLinearNoiseSchedule(types_head.schedule.eps),
+            noise_schedule=LogLinearNoiseSchedule(types_head.eps),
             n_classes=types_head.n_classes,
             loss_scaling=0.05,
         ),

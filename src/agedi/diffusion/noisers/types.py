@@ -6,6 +6,7 @@ import numpy as np
 from agedi.data import AtomsGraph
 from agedi.diffusion.noisers import Noiser
 from agedi.diffusion.distributions import Constant, Categorical
+from agedi.utils.log_linear import log_linear_total_noise
 
 
 class NoiseSchedule:
@@ -128,7 +129,7 @@ class LogLinearNoiseSchedule(NoiseSchedule):
 
     def total_noise(self, time: torch.Tensor) -> torch.Tensor:
         """Return the total noise at *time*."""
-        return -torch.log1p(-(1 - self.eps) * time)
+        return log_linear_total_noise(time, self.eps)
 
 
 class Transition:
