@@ -135,13 +135,19 @@ They use the score heads of the papers they come from.
 **GemNet** has the heads of MatterGen.  The positions score is the sum of direct
 edge forces, converted to fractional coordinates.  The cell score is the one in the
 table above, from every layer.  As in MatterGen, the edges then also know their
-angles to the lattice vectors.  Two things keep training stable on badly distorted
-cells:
+angles to the lattice vectors.  Three things keep training stable on badly
+distorted cells:
 
 - Sums over more than about 30 neighbours are scaled down to that number, where
   MatterGen keeps the 50 nearest neighbours.
 - The conversion to fractional coordinates is damped for cells thinner than about
   0.5 Å, where MatterGen divides by the cell.
+- The embeddings are smoothly bounded after every block.
+
+This cell score is built from edges only, so it is weak for a cell that has grown
+until few atoms are within the cutoff of each other.  A model that is not trained
+enough can then produce samples with a huge volume.  Check the volumes, and train
+longer if this happens.
 
 **CSPNet** has the heads of DiffCSP: linear maps from the atom features to the
 fractional score, and from their mean to a matrix that multiplies the cell.  The

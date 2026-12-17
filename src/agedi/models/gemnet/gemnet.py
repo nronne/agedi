@@ -85,6 +85,11 @@ class Dense(nn.Module):
         return self.activation(self.linear(x))
 
 
+def limit_features(x: torch.Tensor) -> torch.Tensor:
+    """Smoothly bound the root mean square of features ``(n, channels)`` by one."""
+    return x / (1 + x.square().mean(-1, keepdim=True)).sqrt()
+
+
 class ResidualLayer(nn.Module):
     """Two dense layers with a variance-preserving skip connection."""
 
@@ -379,7 +384,14 @@ class EdgeOutput(nn.Module):
 
 
 class LatticeOutput(nn.Module):
-    """Invariant per-edge features for the lattice score, as in MatterGen."""
+    """Invariant per-edge features for the lattice score, as in MatterGen.
+
+    A constant factor brings the untrained cell score to the order of its target,
+    the role of the fitted scaling factors in GemNet.  Without it the score starts
+    about 50 times too small and training the cell takes much longer.
+    """
+
+    SCALE = 50.0
 
     def __init__(self, emb: int, emb_rbf: int) -> None:
         """Initialise the block."""
@@ -389,7 +401,7 @@ class LatticeOutput(nn.Module):
 
     def forward(self, m: torch.Tensor, rbf_emb: torch.Tensor) -> torch.Tensor:
         """Return the features, which vanish smoothly at the cutoff."""
-        return self.mlp(m) * self.rbf(rbf_emb)
+        return self.SCALE * self.mlp(m) * self.rbf(rbf_emb)
 
 
 class GemNet(nn.Module):
@@ -433,9 +445,10 @@ class GemNet(nn.Module):
         between edges and lattice vectors as input, and a symmetric tensor
         ``sum_j g_ij * (r_ij r_ij^T) / |r_ij|^2`` per atom and channel as output.
         ``g_ij`` are per-edge features of all blocks, separate from ``f_ij``.
-        Diffusing the cell visits very dense structures, so sums over more than
-        ``avg_num_neighbors`` neighbours are then scaled down to that number.
-        MatterGen instead keeps the 50 nearest neighbours.
+        Diffusing the cell visits very dense and almost flat structures.  To keep
+        training stable, sums over more than ``avg_num_neighbors`` neighbours are
+        then scaled down to that number, and the embeddings are smoothly bounded
+        after every block.  MatterGen instead keeps the 50 nearest neighbours.
     """
 
     def __init__(
@@ -569,7 +582,7 @@ class GemNet(nn.Module):
         if self.lattice:
             cell = batch[CELL][batch[IDX_M][idx_i]]
             cosines = F.cosine_similarity(direction.unsqueeze(1), cell, dim=-1)
-            m = self.lattice_angles(torch.cat([m, cosines], dim=-1))
+            m = limit_features(self.lattice_angles(torch.cat([m, cosines], dim=-1)))
             lattice_rbf = self.lattice_rbf_embedding(rbf)
             lattice_features = self.lattice_outputs[0](m, lattice_rbf)
         edge_features = self.outputs[0](m, rbf_emb)
@@ -579,11 +592,12 @@ class GemNet(nn.Module):
             h, m = interaction(
                 h, m, rbf, rbf_emb, angular, idx_i, idx_j, triplets, reverse, scale
             )
-            edge_features = edge_features + output(m, rbf_emb)
             if self.lattice:
+                h, m = limit_features(h), limit_features(m)
                 lattice_features = lattice_features + self.lattice_outputs[block](
                     m, lattice_rbf
                 )
+            edge_features = edge_features + output(m, rbf_emb)
 
         vector = _scatter_sum(
             direction.unsqueeze(-1) * edge_features.unsqueeze(1), idx_i, n_atoms
