@@ -284,12 +284,15 @@ reverse-diffusion algorithm:
      - Euler–Maruyama (EM): one score evaluation per step
    * - ``"em"``
      - Euler–Maruyama (explicit alias)
+   * - ``"ancestral"``
+     - Ancestral sampling, as in DDPM and MatterGen: samples the previous state given
+       the predicted clean structure.  Optionally with MatterGen's Langevin corrector
    * - ``"pc"``
      - Predictor-corrector: EM predictor + Langevin corrector steps at t_{i-1}
    * - ``"heun"``
      - 2nd-order stochastic (Karras et al. 2022): two score evaluations per step
    * - ``"ddim"``
-     - Deterministic probability-flow ODE: no noise, fully reproducible
+     - Deterministic probability-flow ODE: no noise, except for the choice of elements
    * - ``"heun_ode"``
      - 2nd-order deterministic ODE (Heun's method on the PF-ODE)
    * - ``"ffpc"``
@@ -309,6 +312,21 @@ Additional keyword arguments are passed via ``sampler_kwargs``:
        sampler="pc",
        sampler_kwargs=dict(corrector_steps=3, corrector_step_size=1e-3),
    )
+
+The sampler of MatterGen takes a Langevin corrector step before every ancestral step,
+for positions and cell but not elements:
+
+.. code-block:: python
+
+   structures = sample(
+       diffusion, n_samples=10, n_atoms="train", steps=1000, eps=1e-3,
+       sampler="ancestral",
+       sampler_kwargs=dict(corrector_steps=1, snr_positions=0.4, snr_cell=0.2),
+   )
+
+It sets its step size from the ratio of the norms of noise and score, averaged over the
+batch.  The corrector of ``"pc"`` is different: it runs after the predictor, has a fixed
+step size, takes steps of the reverse SDE, and also changes elements.
 
 You can also pass a :class:`~agedi.diffusion.samplers.Sampler` instance
 directly instead of a string alias:
@@ -683,7 +701,57 @@ Core public functions
 Custom model backends
 ----------------------
 
-AGeDi ships with the ``"PaiNN"`` SchNetPack backend.  You can register
+AGeDi ships with the ``"PaiNN"`` (SchNetPack), ``"GemNet"``, ``"CSPNet"``,
+``"MACE"`` (``agedi[mace]``), and ``"UMA"`` / ``"UMA-frozen"`` (``fairchem-core``)
+backends.
+
+.. list-table:: Score heads of the built-in backends
+   :header-rows: 1
+
+   * - Backend
+     - Positions
+     - Types
+     - Diffusion time enters by default
+   * - PaiNN
+     - Gated equivariant blocks
+     - Linear
+     - In the heads
+   * - GemNet
+     - Direct edge forces, as in MatterGen
+     - Linear
+     - In the backbone
+   * - CSPNet
+     - Linear, as in DiffCSP
+     - Linear
+     - In the backbone
+   * - MACE, UMA
+     - Direct-force message passing on all degrees
+     - Message passing on all degrees
+     - In the heads
+
+With ``conditioning_input="backbone"``, PaiNN, MACE and UMA also take the diffusion
+time, and any other conditioning, at the atom embeddings, so that every message
+depends on it.  The heads then see only the features of the backbone.  For UMA the
+time enters through a map that starts at zero, so training still begins at the
+pretrained model; with ``UMA-frozen`` only this map and the heads are trained.
+Classifier-free guidance evaluates such a backbone twice per step.
+
+``time_encoding="sinusoidal"`` replaces the single sine and cosine of the time by
+``time_dim`` sines and cosines at different frequencies, as in DDPM.  MatterGen does
+not multiply the time by 1000 first; use ``time_scale=1`` for the same encoding:
+
+.. code-block:: python
+
+   diffusion = create_diffusion(
+       model="PaiNN",
+       conditioning_input="backbone",
+       time_encoding="sinusoidal",
+       time_dim=128,
+   )
+
+The options of ``agedi train`` have the same names.
+
+You can register
 your own GNN backbone via :func:`~agedi.functional.register_model`:
 
 .. code-block:: python
@@ -695,6 +763,8 @@ your own GNN backbone via :func:`~agedi.functional.register_model`:
        ...
 
    register_model("MyModel", my_factory)
+
+   # A factory with a ``conditioning_input`` argument also supports that option.
 
    # Then use it in create_diffusion / train_from_atoms:
    diffusion = create_diffusion(model="MyModel", ...)

@@ -27,6 +27,10 @@ High-level package layout
 
   - ``ScoreModel``: combines representation + conditioning + score heads
   - ``agedi.models.schnetpack``: PaiNN-based translator and heads
+  - ``agedi.models.gemnet``: GemNet-dT backbone, translator and heads
+  - ``agedi.models.cspnet``: CSPNet backbone, translator and heads
+  - ``agedi.models.mace``: MACE backbone, translator and heads (needs ``agedi[mace]``)
+  - ``agedi.models.uma``: pretrained UMA trunk, translator and heads (needs ``fairchem-core``)
 
 - ``agedi.diffusion``
 

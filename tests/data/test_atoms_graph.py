@@ -276,3 +276,73 @@ def test_get_representation(graph: AtomsGraph) -> None:
     assert torch.allclose(vector, rep2.vector)
 
     
+
+
+def _irreps(n_nodes, degrees, n_features=4):
+    # A different number of features per degree catches mixed-up slices.
+    return {l: torch.randn(n_nodes, n_features + l, 2 * l + 1) for l in degrees}
+
+
+@pytest.mark.parametrize("degrees", [(0,), (1,), (2,), (0, 1), (0, 2), (0, 1, 2), (0, 1, 2, 3)])
+def test_representation_tensor_round_trip(degrees):
+    irreps = _irreps(5, degrees)
+    rep = Representation.from_tensor(*Representation(irreps=irreps).to_tensor(3))
+
+    assert rep.degrees == degrees
+    for l in degrees:
+        assert torch.equal(rep[l], irreps[l])
+
+
+@pytest.mark.parametrize("degrees", [(0,), (2,), (0, 1), (0, 1, 2)])
+def test_representation_pytree_round_trip(degrees):
+    from torch.utils import _pytree as pytree
+
+    rep = Representation(irreps=_irreps(5, degrees))
+    leaves, spec = pytree.tree_flatten(rep)
+    assert len(leaves) == len(degrees)
+
+    doubled = pytree.tree_map(lambda t: 2 * t, rep)
+    assert doubled.degrees == degrees
+    for l in degrees:
+        assert torch.equal(doubled[l], 2 * rep[l])
+    # The leaves need not be tensors while a transform is running.
+    assert pytree.tree_unflatten(["leaf"] * len(leaves), spec)[degrees[0]] == "leaf"
+
+
+@pytest.mark.parametrize("degrees", [(0,), (0, 1), (0, 1, 2), (0, 1, 2, 3)])
+def test_representation_batch_round_trip(batch, degrees):
+    irreps = _irreps(batch.num_nodes, degrees)
+    batch.representation = Representation(irreps=irreps)
+
+    rep = batch.clone().representation
+    assert rep.degrees == degrees
+    for l in degrees:
+        assert torch.equal(rep[l], irreps[l])
+
+    first = batch.to_data_list()[0].representation
+    for l in degrees:
+        assert torch.equal(first[l], irreps[l][: first[l].shape[0]])
+
+
+def test_representation_setter_drops_stale_degrees(batch):
+    batch.representation = Representation(irreps=_irreps(batch.num_nodes, (0, 1, 2)))
+    batch.representation = Representation(irreps=_irreps(batch.num_nodes, (0,)))
+    assert batch.representation.degrees == (0,)
+    assert batch.to_data_list()[0].representation.degrees == (0,)
+
+
+def test_representation_properties_alias_degrees():
+    irreps = _irreps(5, (2, 1, 0))
+    rep = Representation(irreps=irreps)
+    assert rep.degrees == (0, 1, 2)
+    assert rep.scalar is irreps[0] and rep.vector is irreps[1]
+
+    rep.vector = None
+    assert rep.vector is None and rep.degrees == (0, 2)
+
+
+def test_representation_rejects_bad_input():
+    with pytest.raises(ValueError, match="components"):
+        Representation(irreps={2: torch.zeros(5, 4, 3)})
+    with pytest.raises(ValueError, match="twice"):
+        Representation(scalar=torch.zeros(5, 4, 1), irreps={0: torch.zeros(5, 4, 1)})

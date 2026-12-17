@@ -5,6 +5,7 @@ import math
 import warnings
 
 import torch
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -45,6 +46,10 @@ _TRAIN_FROM_ATOMS_KEYS = frozenset(
         "sde",
         "conditioning",
         "conditioning_type",
+        "time_encoding",
+        "time_dim",
+        "time_scale",
+        "conditioning_input",
         "mask",
         "confinement",
         "force_field",
@@ -60,6 +65,7 @@ _TRAIN_FROM_ATOMS_KEYS = frozenset(
         "val_split",
         "repeat",
         "canonical_cell",
+        "cell_dof",
         "lr",
         "lr_factor",
         "lr_patience",
@@ -427,6 +433,10 @@ def train_from_atoms(
     sde: Union[str, "SDE", None] = None,
     conditioning: str = "none",
     conditioning_type: str = "scalar",
+    time_encoding: str = "simple",
+    time_dim: int = 128,
+    time_scale: float = 1000.0,
+    conditioning_input: Optional[str] = None,
     mask: str = "none",
     confinement: Optional[Tuple[float, float]] = None,
     force_field: bool = False,
@@ -442,6 +452,7 @@ def train_from_atoms(
     val_split: Union[float, int] = 0.1,
     repeat: Optional[int] = None,
     canonical_cell: bool = False,
+    cell_dof: str = "full",
     lr: float = 1e-4,
     lr_factor: float = 0.95,
     lr_patience: int = 100,
@@ -501,9 +512,28 @@ def train_from_atoms(
     conditioning_type:
         Type of the conditioning module: ``"scalar"`` (default) or
         ``"integer"``.
+    time_encoding:
+        Encoding of the diffusion time.  ``"simple"`` (default) is one sine and one
+        cosine, ``"sinusoidal"`` is
+        :class:`~agedi.models.conditionings.SinusoidalTimeConditioning`, which uses
+        many frequencies.
+    time_dim:
+        Size of the ``"sinusoidal"`` encoding, an even number.  Defaults to ``128``.
+    time_scale:
+        Factor on the time in the ``"sinusoidal"`` encoding.  Defaults to ``1000``;
+        MatterGen uses ``1``.
+    conditioning_input:
+        Where the time and any other conditioning enter the network:
+        ``"backbone"``, at the atom embeddings before message passing, or
+        ``"heads"``, appended to the finished atom features.  Defaults to
+        ``"backbone"`` for GemNet and CSPNet, which have no other option, and to
+        ``"heads"`` for the other models.
     mask:
-        Atom-masking strategy: ``"MaskFixed"`` (freeze atoms tagged with
-        ASE :class:`~ase.constraints.FixAtoms`) or ``"none"`` (default).
+        Atom-masking strategy for atoms tagged with ASE
+        :class:`~ase.constraints.FixAtoms`: ``"MaskFixed"`` (freeze positions
+        and elements), ``"MaskFixedPositions"`` (freeze positions, diffuse
+        elements), ``"MaskFixedTypes"`` (freeze elements, diffuse positions)
+        or ``"none"`` (default).
     confinement:
         Z-direction confinement bounds ``(z_min, z_max)`` in Å.  Required
         when using the ``"ConfinedCellPositions"`` noiser.
@@ -579,6 +609,10 @@ def train_from_atoms(
     canonical_cell:
         Store unit cells in canonical lower-triangular form.  Default:
         ``False``.
+    cell_dof:
+        Which part of the cell a ``"Cell"`` noiser generates: ``"full"``
+        (default), ``"inplane"`` for 2D materials, or ``"frozen"``.  The
+        noiser's prior is fitted to the cells in *data*.
     lr:
         Learning rate.  Default: ``1e-4``.
     lr_factor:
@@ -628,7 +662,7 @@ def train_from_atoms(
     Tuple[Agedi, Dataset, Trainer]
         The trained diffusion model, the dataset, and the Lightning trainer.
     """
-    from agedi.api._registry import _build_type_map_from_data
+    from agedi.api._registry import _build_type_map_from_data, _cell_kwargs_from_data
 
     ckpt_file: Optional[str] = None
     if checkpoint is not None:
@@ -691,6 +725,10 @@ def train_from_atoms(
             sde=sde,
             conditioning=conditioning,
             conditioning_type=conditioning_type,
+            time_encoding=time_encoding,
+            time_dim=time_dim,
+            time_scale=time_scale,
+            conditioning_input=conditioning_input,
             confinement=confinement,
             force_field=force_field,
             reference_energies=resolved_reference_energies,
@@ -711,8 +749,18 @@ def train_from_atoms(
             sampler=sampler,
             loss_weighting=loss_weighting,
             fully_connected=fully_connected,
+            cell_kwargs=(
+                _cell_kwargs_from_data(data, cell_dof)
+                if any(n in ("Cell", "cell") for n in noisers if isinstance(n, str))
+                else None
+            ),
         )
         ckpt_file = None
+
+    # Kept with the model so that sampling can draw structure sizes from it.
+    diffusion.n_atoms_distribution = dict(
+        sorted(Counter(len(atoms) for atoms in data).items())
+    )
 
     dataset = create_dataset(
         data,
@@ -749,6 +797,7 @@ def train_from_atoms(
         "n_val": len(dataset.val_idx),
         "mask": mask,
         "canonical_cell": canonical_cell,
+        "n_atoms_distribution": diffusion.n_atoms_distribution,
         "gradient_clip_val": (
             trainer.gradient_clip_val
             if trainer is not None and hasattr(trainer, "gradient_clip_val")

@@ -43,6 +43,14 @@ click.rich_click.OPTION_GROUPS.update(
                 ],
             },
             {
+                "name": "Ancestral Sampler Options",
+                "options": [
+                    "--ancestral_corrector_steps",
+                    "--ancestral_snr_positions",
+                    "--ancestral_snr_cell",
+                ],
+            },
+            {
                 "name": "FFPC Sampler Options",
                 "options": [
                     "--ffpc_corrector_steps",
@@ -67,6 +75,16 @@ click.rich_click.OPTION_GROUPS.update(
 )
 
 
+def _parse_n_atoms(ctx, param, value):
+    """Parse ``--n_atoms``: a positive integer or ``train``."""
+    if value is None or value == "train":
+        return value
+    try:
+        return int(value)
+    except ValueError:
+        raise click.BadParameter(f"'{value}' is not an integer or 'train'.") from None
+
+
 @click.command()
 @click.argument("path", type=click.Path(exists=True))
 @click.option("--n_samples", "-n", type=int, show_default=True, default=12)
@@ -77,7 +95,14 @@ click.rich_click.OPTION_GROUPS.update(
 @click.option("--batch_size", "-b", show_default=True, type=int, default=64)
 @click.option("--output", "-o", type=click.Path(), show_default=True, default=".")
 @click.option("--name", type=str, show_default=True, default="sampled")
-@click.option("--n_atoms", "-a", type=int)
+@click.option(
+    "--n_atoms",
+    "-a",
+    type=str,
+    callback=_parse_n_atoms,
+    help="Number of atoms per structure, or 'train' to draw it for each "
+         "structure from the sizes in the training data",
+)
 @click.option("--formula", "-f", type=str)
 @click.option("--cell", "-c", nargs=9, type=float)
 @click.option("--template_path", "-t", type=click.Path(exists=True))
@@ -97,18 +122,40 @@ click.rich_click.OPTION_GROUPS.update(
 )
 @click.option(
     "--sampler",
-    type=click.Choice(["em", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
+    type=click.Choice(["em", "ancestral", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
     default=None,
     show_default=True,
     help=(
         "Reverse-diffusion sampler. "
         "'em': Euler-Maruyama (default); "
+        "'ancestral': ancestral sampling, as in DDPM and MatterGen; "
         "'pc': predictor-corrector (EM + Langevin corrector); "
         "'heun': 2nd-order stochastic (2 score calls/step); "
         "'ddim': deterministic probability-flow ODE; "
         "'heun_ode': 2nd-order deterministic ODE; "
         "'ffpc': force-field augmented score + optional terminal Langevin (requires a forces head)."
     ),
+)
+@click.option(
+    "--ancestral_corrector_steps",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Langevin steps before each step of the ancestral sampler; MatterGen uses 1 (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_positions",
+    type=float,
+    default=0.4,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the positions (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_cell",
+    type=float,
+    default=0.2,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the cell (ancestral only).",
 )
 @click.option(
     "--ffpc_corrector_steps",
@@ -190,7 +237,7 @@ click.rich_click.OPTION_GROUPS.update(
     help=(
         "Also save every Langevin corrector sub-step in the trajectory, giving a "
         "complete frame-by-frame record. Requires --save_trajectory and a sampler "
-        "with correctors (--sampler pc or ffpc). Multiplies trajectory length by "
+        "with correctors (--sampler pc, ffpc or ancestral). Multiplies trajectory length by "
         "roughly the corrector count."
     ),
 )
@@ -239,7 +286,13 @@ def sample(path: str, **kwargs) -> None:
 
     _sampler = kwargs["sampler"]
     _sampler_kwargs = None
-    if _sampler == "ffpc":
+    if _sampler == "ancestral":
+        _sampler_kwargs = dict(
+            corrector_steps=kwargs["ancestral_corrector_steps"],
+            snr_positions=kwargs["ancestral_snr_positions"],
+            snr_cell=kwargs["ancestral_snr_cell"],
+        )
+    elif _sampler == "ffpc":
         _sampler_kwargs = dict(
             corrector_steps=kwargs["ffpc_corrector_steps"],
             corrector_step_size=kwargs["ffpc_corrector_step_size"],
@@ -283,7 +336,15 @@ def sample(path: str, **kwargs) -> None:
     if kwargs["formula"]:
         sample_kwargs["formula"] = kwargs["formula"]
 
-    if cell is None and "template" not in sample_kwargs and not kwargs["non_periodic"]:
+    generates_cell = any(
+        noiser.key == "cell" and not noiser.is_frozen for noiser in diffusion.noisers
+    )
+    if (
+        cell is None
+        and not generates_cell
+        and "template" not in sample_kwargs
+        and not kwargs["non_periodic"]
+    ):
         # Fall back to cell stored in hparams (periodic models only)
         root_path = Path(path)
         if root_path.is_file():

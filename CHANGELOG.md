@@ -5,6 +5,130 @@ All notable changes to AGeDi will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Per-modality masks** — `AtomsGraph.mask_pos` and `AtomsGraph.mask_x` freeze
+  positions and elements independently, so an atom can have a fixed position
+  and a generated element, or the reverse. `mask` still freezes both, with
+  results identical to 1.5.0.
+  - `--mask MaskFixedPositions` and `--mask MaskFixedTypes` apply them to
+    `FixAtoms` atoms in training.
+  - Templates that carry their own `mask_pos` / `mask_x` have the free part of
+    their atoms generated during sampling.
+  - `AtomsGraph.apply_mask` accepts a noiser `key`.
+- **Joint diffusion of cell, positions and elements**, following MatterGen
+  (Zeni et al., Nature 2025). Train with
+  `--noisers FractionalPositions,Cell,Types`.
+  - `FractionalPositions` diffuses fractional coordinates with a wrapped
+    normal on the unit torus.
+  - `Cell` diffuses the symmetric form of the cell. `--cell_dof` selects all
+    six components (`full`), a and b of 2D materials (`inplane`) or none
+    (`frozen`).
+  - `FractionalPositionsScore` and `CellScore` heads for PaiNN, and
+    `NormalizedPaiNN`, used only when the cell is generated.
+  - `n_atoms` accepts one size per structure, or `"train"` to draw sizes from
+    the training data (`agedi sample -a train`).
+  - Differences from MatterGen are listed in the documentation.
+- **GemNet-dT backbone** (``--model GemNet``), the triplets-only GemNet with
+  direct vector outputs used as denoiser by CDVAE and MatterGen.  Sums over
+  neighbours are normalised by a constant instead of the fitted scaling factors
+  of the reference implementation.  The score heads are those of MatterGen: direct
+  forces from the edges for the positions, a linear map for the types.
+- **CSPNet backbone** (``--model CSPNet``), the denoiser of DiffCSP.  It needs a
+  cell with non-zero volume, treats every direction as periodic, and is
+  equivariant only when atoms and cell rotate together.  For clusters in a fixed
+  box it therefore has to learn all orientations from the data.  The score heads
+  are DiffCSP's linear maps; the positions score is converted to Cartesian
+  coordinates.
+- Both are implemented in PyTorch and need no extra dependencies.  As in
+  MatterGen and DiffCSP, they receive the diffusion time and other conditionings
+  at their input, not in the heads.  Classifier-free guidance therefore evaluates
+  the backbone twice per step.  Any backbone can opt in by setting
+  ``conditioning_dim``.
+- **MACE backbone** (``--model MACE``, install with ``agedi[mace]``), built from
+  the blocks of ``mace-torch`` and always trained from scratch, so that it sees
+  the same data as the other backbones.  Features up to l=2 are passed between
+  layers.  The features of every layer are smoothly bounded, unlike in published
+  MACE, because training on noised structures diverged without it.  The weights
+  are separate per element, so model sizes should be
+  compared with ``MACE.n_active_parameters()``.
+- **UMA backbone** (``--model UMA`` or ``--model UMA-frozen``, needs
+  ``fairchem-core``): Meta's pretrained universal model as a fine-tuned or frozen
+  trunk.  ``feature_size`` is the width of the score heads.  The weights are
+  downloaded by fairchem after accepting the FAIR Chemistry License on Hugging
+  Face, or read from the path in ``AGEDI_UMA_CHECKPOINT``.  AGeDi checkpoints
+  contain the trunk, so sharing them falls under that licence.  Install
+  ``fairchem-core`` in an environment of its own: it needs newer versions of torch
+  and e3nn than AGeDi is locked to and than ``agedi[mace]`` allows.  For that
+  reason there is no ``agedi[uma]`` extra.
+- Score heads for MACE and UMA modelled on direct force prediction
+  (``agedi.models.equivariant_heads``).  They read the features of every degree,
+  for MACE also of every layer, and do one more round of message passing in which
+  the diffusion time takes part.
+- **Sinusoidal time encoding** (``--time_encoding sinusoidal``, with ``--time_dim``
+  and ``--time_scale``), many frequencies instead of one sine and cosine.
+- **Time conditioning of every backbone** (``--conditioning_input backbone``).  PaiNN,
+  MACE and UMA can now take the diffusion time and other conditionings at the atom
+  embeddings, before message passing, as GemNet and CSPNet always do.  Their default
+  remains the heads, and existing checkpoints load unchanged.
+- **Ancestral sampling** (``--sampler ancestral``) of positions, cell and elements, as
+  in DDPM, D3PM and MatterGen.  ``Noiser.ancestral_step`` implements it for custom
+  noisers.
+- **MatterGen's Langevin corrector** (``--ancestral_corrector_steps 1``, or
+  ``corrector_steps`` in ``sampler_kwargs``) for the ancestral sampler, acting on
+  positions and cell.  Unlike the corrector of ``pc`` it sets its step size from the
+  norms of noise and score.
+- ``GraphTranslator``, a translator base class for backbones written directly in
+  PyTorch.
+
+### Changed
+- ``Representation`` stores features of any degree ``l`` in an ordered
+  dictionary (``irreps``, ``degrees``, ``rep[l]``), so that backbones producing
+  ``l >= 2`` need not be projected.  ``scalar`` and ``vector`` remain available
+  as properties for ``l = 0`` and ``l = 1``.
+
+### Fixed
+- **Novelty guidance with a `type_map`** computed the features of the reference
+  structures, and of the samples after the last step, from atomic numbers instead of the
+  indices the score network is trained on.  Pass `noisers=diffusion.noisers` when
+  calling `FeatureArchive.from_structures` or `atom_features_from_structures` yourself.
+  Reference structures with elements the model does not know now raise an error.
+- **Force-field guidance and `ffpc` with a `type_map`** passed the indices of the
+  `type_map` to the force field, which is trained on atomic numbers: for a model of Na
+  and Cl it saw H and He.  Only the last step was right.
+- **Samplers with a `type_map`**: `pc`, `ffpc`, `ddim` and `heun_ode` converted the
+  elements to atomic numbers before the last score evaluation, which raised an error
+  on the CPU and gave atoms without element on Apple GPUs.
+- `ddim` and `heun_ode` chose all elements in their first step, at the highest noise
+  level, also without a `type_map`.  They now use the same element steps as `em`, so
+  their results change for models that generate elements.
+- **Training `Types` on a GPU** crashed when the model had a `type_map`, as every
+  model from `agedi train` has, because the lookup tables of the noiser stayed on the
+  CPU.
+- **Apple GPUs (`mps`)**: the neighbour list is built on the CPU, as neither of its
+  backends supports them, and position noise no longer fails on the shape of its
+  standard deviation.
+- Frozen atoms are now at diffusion time zero during sampling, as they already
+  were in training, instead of at the current sampling time. Samples from the
+  built-in PaiNN model are unchanged, since it adds the time after message
+  passing and a frozen atom's time never reaches other atoms. It matters for
+  models that pass messages after time conditioning.
+- **The `Types` loss now weights each atom by its own noise rate.** A shape
+  mismatch multiplied the batch-average rate by the batch-average loss
+  instead. This changes the value and gradients of the loss, and with it the
+  balance against other loss terms; retrain `Types` models to benefit.
+- Sampling a `Types` model with a reduced element list (`type_map`) on a
+  template no longer crashes; template elements are now converted to the
+  model's element indices.
+- `train_from_config` and `agedi train config.yaml` no longer fail with a
+  `RecursionError`.
+- Structures with more neighbours than the neighbour list allows no longer
+  raise `NeighborOverflowError`. They get a smaller neighbour radius, with a
+  warning. Results of structures within the limit are unchanged.
+- Passing an ASE `Atoms` template without `confinement` no longer raises an
+  `IndexError`.
+
 ## [1.5.0] - 2026-08-24
 
 ### Added

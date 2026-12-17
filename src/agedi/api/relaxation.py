@@ -276,7 +276,7 @@ def _mobile_max_force(batch) -> torch.Tensor:
     applied here explicitly.
     """
     forces = batch.forces_prediction
-    if "mask" in batch:
+    if batch.has_mask("pos"):
         forces = forces.clone()
         forces[batch.positions_mask] = 0.0
     return max_force_per_graph(forces, batch.batch, batch.num_graphs)

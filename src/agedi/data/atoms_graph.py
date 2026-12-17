@@ -1,7 +1,6 @@
-import dataclasses
 import functools
 import warnings
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -11,7 +10,11 @@ from matscipy.neighbours import neighbour_list as matscipy_neighbour_list
 from torch_geometric.data import Batch, Data
 
 try:
+    from nvalchemiops.neighbors.neighbor_utils import NeighborOverflowError
     from nvalchemiops.torch.neighbors import neighbor_list as nvidia_neighbor_list
+    from nvalchemiops.torch.neighbors.neighbor_utils import (
+        estimate_max_neighbors as _default_max_neighbors,
+    )
     NVIDIA_NEIGHBOR_IMPORT_ERROR = None
 except (ImportError, ModuleNotFoundError, TypeError) as exc:
     nvidia_neighbor_list = None
@@ -38,10 +41,22 @@ except (ImportError, ModuleNotFoundError, TypeError) as exc:
     NVIDIA_CELL_LIST_IMPORT_ERROR = exc
 
 
+# Store keys of the representation tensors on a graph.  Degrees 0 and 1 keep their
+# original names; any other degree l is stored under ``repr_l{l}``.
+_REPR_KEYS = {0: "repr_scalar", 1: "repr_vector"}
+_REPR_PREFIX = "repr_l"
+
 NEIGHBOR_CACHE_KEYS = (
     "edge_index",
     "shift_vectors",
 )
+
+#: Per-atom modalities that can be frozen independently of each other.
+MASK_MODALITIES = ("pos", "x")
+
+#: Noiser keys that act on the same physical degrees of freedom as another
+#: modality and therefore share its mask.
+_MASK_KEY_ALIASES = {"frac": "pos"}
 
 
 def batched(
@@ -95,13 +110,18 @@ def batched(
     return decorator
 
 
-@dataclasses.dataclass
 class Representation:
-    """Representation class
+    """Equivariant per-node features, stored as one tensor per degree.
 
-    A simple container holding the scalar (l=0) and vector (l=1) equivariant
-    representations produced by the backbone network.  Both fields are optional
-    so that the class can also be used for partial representations.
+    A container for the features produced by a backbone network.  Features of
+    degree ``l`` have shape ``(n_nodes, n_features, 2 * l + 1)``; the number of
+    features may differ between degrees, and any subset of degrees may be
+    present.  The degrees are always kept in ascending order.
+
+    ``scalar`` (l=0) and ``vector`` (l=1) are available as properties, so a
+    backbone that only produces those never has to deal with degrees.  The
+    components of ``vector`` are ``(x, y, z)``.  For ``l >= 2`` the component
+    order is the backbone's own convention and is not converted here.
 
     Registered as a ``torch.utils._pytree`` node so that ``torch.compile``
     can traverse instances transparently without introducing graph breaks.
@@ -110,19 +130,104 @@ class Representation:
     ----------
     scalar: Optional[torch.Tensor]
         Per-node scalar features of shape ``(n_nodes, n_features, 1)``.
-        Default is ``None``.
+        Shorthand for degree 0.  Default is ``None``.
     vector: Optional[torch.Tensor]
         Per-node vector features of shape ``(n_nodes, n_features, 3)``.
-        Default is ``None``.
+        Shorthand for degree 1.  Default is ``None``.
+    irreps: Optional[Mapping[int, torch.Tensor]]
+        Features keyed by degree, for any ``l >= 0``.  A degree may not be
+        given both here and through ``scalar`` / ``vector``.
     """
 
-    scalar: Optional[torch.Tensor] = None
-    vector: Optional[torch.Tensor] = None
+    def __init__(
+        self,
+        scalar: Optional[torch.Tensor] = None,
+        vector: Optional[torch.Tensor] = None,
+        irreps: Optional[Mapping[int, torch.Tensor]] = None,
+    ) -> None:
+        """Collect the given features into a degree-ordered dictionary."""
+        features = dict(irreps) if irreps is not None else {}
+        for degree, value in ((0, scalar), (1, vector)):
+            if value is None:
+                continue
+            if degree in features:
+                raise ValueError(f"Degree {degree} was given twice.")
+            features[degree] = value
 
-    def to_tensor(self, n_graphs: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Serialise scalar and vector tensors into a single flat representation.
+        self._irreps: Dict[int, torch.Tensor] = {}
+        for degree in sorted(features):
+            self[degree] = features[degree]
 
-        Concatenates ``scalar`` and ``vector`` (when present) along the feature
+    @property
+    def irreps(self) -> Dict[int, torch.Tensor]:
+        """A copy of the features keyed by degree, in ascending order."""
+        return dict(self._irreps)
+
+    @property
+    def degrees(self) -> Tuple[int, ...]:
+        """The degrees present, in ascending order."""
+        return tuple(self._irreps)
+
+    def __contains__(self, degree: int) -> bool:
+        """Whether features of *degree* are present."""
+        return degree in self._irreps
+
+    def __getitem__(self, degree: int) -> torch.Tensor:
+        """Return the features of *degree*, raising ``KeyError`` if absent."""
+        return self._irreps[degree]
+
+    def __setitem__(self, degree: int, value: torch.Tensor) -> None:
+        """Set the features of *degree*, checking the size of the last axis."""
+        if degree < 0:
+            raise ValueError(f"Degree must be non-negative, got {degree}.")
+        if value.shape[-1] != 2 * degree + 1:
+            raise ValueError(
+                f"Features of degree {degree} must have {2 * degree + 1} components "
+                f"in the last dimension, got shape {tuple(value.shape)}."
+            )
+        is_new = degree not in self._irreps
+        self._irreps[degree] = value
+        if is_new:
+            self._irreps = {d: self._irreps[d] for d in sorted(self._irreps)}
+
+    def _set_or_remove(self, degree: int, value: Optional[torch.Tensor]) -> None:
+        """Set the features of *degree*, or drop the degree when ``None``."""
+        if value is None:
+            self._irreps.pop(degree, None)
+        else:
+            self[degree] = value
+
+    @property
+    def scalar(self) -> Optional[torch.Tensor]:
+        """The l=0 features ``(n_nodes, n_features, 1)``, or ``None``."""
+        return self._irreps.get(0)
+
+    @scalar.setter
+    def scalar(self, value: Optional[torch.Tensor]) -> None:
+        """Set the l=0 features."""
+        self._set_or_remove(0, value)
+
+    @property
+    def vector(self) -> Optional[torch.Tensor]:
+        """The l=1 features ``(n_nodes, n_features, 3)``, or ``None``."""
+        return self._irreps.get(1)
+
+    @vector.setter
+    def vector(self, value: Optional[torch.Tensor]) -> None:
+        """Set the l=1 features."""
+        self._set_or_remove(1, value)
+
+    def __repr__(self) -> str:
+        """Show the shape stored for every degree."""
+        shapes = ", ".join(f"{d}: {tuple(v.shape)}" for d, v in self._irreps.items())
+        return f"{type(self).__name__}({{{shapes}}})"
+
+    def to_tensor(
+        self, n_graphs: int
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Serialise all degrees into a single flat representation.
+
+        Concatenates the features of every degree present along the feature
         dimension.  Returns the concatenated tensor together with per-graph
         slice boundaries and degree values so that
         :meth:`from_tensor` can reconstruct the original fields.
@@ -143,26 +248,12 @@ class Representation:
         ls: torch.Tensor
             Degree values of shape ``(n_graphs, n_parts)``.
         """
-        tensors_ordered = []
-        if self.scalar is not None:
-            tensors_ordered.append((0, self.scalar))
-        if self.vector is not None:
-            tensors_ordered.append((1, self.vector))
+        flat = [value.flatten(start_dim=1) for value in self._irreps.values()]
+        sizes = [0] + [f.shape[1] for f in flat]
 
-        nodes = tensors_ordered[0][1].shape[0]
-        flat = []
-        slices = [0]
-        ls = []
-        for degree, value in tensors_ordered:
-            ls.append(degree)
-            flat.append(value.reshape(nodes, -1))
-            slices.append(flat[-1].shape[1])
-
-        slices = torch.cumsum(torch.tensor(slices, dtype=int), dim=0).repeat(
-            n_graphs, 1
-        )
         tensor = torch.cat(flat, dim=1)
-        ls = torch.tensor(ls, dtype=int).repeat(n_graphs, 1)
+        slices = torch.cumsum(torch.tensor(sizes, dtype=int), dim=0).repeat(n_graphs, 1)
+        ls = torch.tensor(self.degrees, dtype=int).repeat(n_graphs, 1)
 
         return tensor, slices, ls
 
@@ -185,30 +276,35 @@ class Representation:
         -------
         Representation
         """
-        n_nodes = tensor.shape[0]
-        slices = slices[0]
-        degrees = ls[0]
-
-        scalar = None
-        vector = None
-        for i, degree in enumerate(degrees):
-            t = tensor[:, slices[i].item() : slices[i + 1].item()].reshape(
-                n_nodes, -1, 2 * degree.item() + 1
+        bounds = slices[0].tolist()
+        irreps = {}
+        for i, degree in enumerate(ls[0].tolist()):
+            part = tensor[:, bounds[i] : bounds[i + 1]]
+            n_components = 2 * degree + 1
+            irreps[degree] = part.reshape(
+                tensor.shape[0], part.shape[1] // n_components, n_components
             )
-            if degree.item() == 0:
-                scalar = t
-            elif degree.item() == 1:
-                vector = t
+        return cls(irreps=irreps)
 
-        return cls(scalar=scalar, vector=vector)
+
+def _unflatten_representation(values, degrees) -> Representation:
+    """Rebuild a Representation from pytree leaves, without shape validation.
+
+    Pytree transforms may temporarily replace the tensors by arbitrary objects,
+    so the leaves must not be inspected here.
+    """
+    rep = Representation()
+    rep._irreps = dict(zip(degrees, values))
+    return rep
 
 
 # Register Representation as a transparent pytree node so that torch.compile
-# can traverse instances without introducing graph breaks.
+# can traverse instances without introducing graph breaks.  The degrees are
+# static context: they are part of the tree structure, not of its leaves.
 torch.utils._pytree.register_pytree_node(
     Representation,
-    lambda rep: ([rep.scalar, rep.vector], None),
-    lambda fields, _ctx: Representation(scalar=fields[0], vector=fields[1]),
+    lambda rep: (list(rep._irreps.values()), rep.degrees),
+    _unflatten_representation,
 )
 
 
@@ -916,6 +1012,18 @@ class AtomsGraph(Data):
 
         """
 
+        if positions.device.type == "mps":
+            # Neither neighbour list runs on Apple GPUs.
+            edges = AtomsGraph.make_graph(
+                positions.cpu(),
+                cell.cpu(),
+                cutoff,
+                pbc.cpu(),
+                dtype=dtype,
+                batch_idx=None if batch_idx is None else batch_idx.cpu(),
+            )
+            return edges[0].to(positions.device), edges[1].to(positions.device)
+
         with torch.no_grad():
             _pbc = pbc.view(-1, 3) if batch_idx is not None else pbc.view(3)
             _any_pbc = bool(_pbc.any())
@@ -939,7 +1047,18 @@ class AtomsGraph(Data):
             if batch_idx is not None:
                 kwargs["batch_idx"] = batch_idx
 
-            edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            # A collapsed cell has too many periodic images to even count the
+            # neighbours at the full cutoff.
+            if (AtomsGraph._collapse_scale(cell, cutoff, pbc) > 1).any():
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
+            try:
+                edge_index, _, shifts = nvidia_neighbor_list(**kwargs)
+            except NeighborOverflowError:
+                return AtomsGraph._make_dense_graph(
+                    positions, cell, cutoff, pbc, batch_idx
+                )
             edge_index = edge_index.to(torch.long)
             if batch_idx is None:
                 shift_vectors = torch.einsum(
@@ -952,6 +1071,83 @@ class AtomsGraph(Data):
                     "ni,nij->nj", shifts.to(edge_cells.dtype), edge_cells
                 )
 
+        return edge_index, shift_vectors
+
+    @staticmethod
+    def _collapse_scale(
+        cell: torch.Tensor, cutoff: float, pbc: torch.Tensor, max_images: int = 20
+    ) -> torch.Tensor:
+        """Factor by which the cutoff exceeds *max_images* cell heights.
+
+        Returns one value per cell, 1 for all but nearly collapsed cells.
+        """
+        cells = cell.view(-1, 3, 3)
+        normals = torch.linalg.cross(cells[:, [1, 2, 0]], cells[:, [2, 0, 1]], dim=-1)
+        volume = torch.linalg.det(cells).abs().unsqueeze(1)
+        heights = volume / normals.norm(dim=-1).clamp(min=1e-12)
+        heights = heights.masked_fill(~pbc.view(-1, 3), float("inf"))
+        smallest = heights.amin(dim=1).clamp(min=1e-6)
+        return (cutoff / (max_images * smallest)).clamp(min=1.0)
+
+    @staticmethod
+    def _make_dense_graph(
+        positions: torch.Tensor,
+        cell: torch.Tensor,
+        cutoff: float,
+        pbc: torch.Tensor,
+        batch_idx: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Create edges when some structures have too many neighbours.
+
+        Diffusion of the cell passes through very small cells, in which the
+        number of neighbours within the cutoff is practically unbounded.
+        Structures above the limit get a smaller neighbour radius, just small
+        enough that they fit; all other structures keep the full cutoff.
+
+        Parameters and return values are those of :meth:`make_graph`.
+        """
+        warnings.warn(
+            "Some structures have more neighbours than the neighbour list "
+            "allows; using a smaller neighbour radius for them. This is "
+            "expected occasionally when the cell is diffused, and otherwise "
+            "means that structures are unphysically dense.",
+            stacklevel=2,
+        )
+        cells = cell.view(-1, 3, 3)
+        if batch_idx is None:
+            batch_idx = torch.zeros(
+                len(positions), dtype=torch.int32, device=positions.device
+            )
+        index = batch_idx.to(torch.long)
+        limit = _default_max_neighbors(cutoff)
+
+        # Enlarging a structure at constant cutoff is the same as shrinking
+        # its cutoff, and lets all structures share one neighbour list.
+        scale = AtomsGraph._collapse_scale(cell, cutoff, pbc).to(cell.dtype)
+        while True:
+            matrix, count, shifts = nvidia_neighbor_list(
+                positions=positions * scale[index].unsqueeze(1),
+                cutoff=cutoff,
+                cell=cells * scale.view(-1, 1, 1),
+                pbc=pbc.view(-1, 3),
+                batch_idx=batch_idx,
+                max_neighbors=limit,
+                return_neighbor_list=False,
+            )
+            excess = torch.zeros_like(scale).scatter_reduce(
+                0, index, count.to(scale.dtype) / limit, reduce="amax"
+            )
+            if (excess <= 1).all():
+                break
+            growth = excess.pow(1 / 3).clamp(min=1.05)
+            scale = torch.where(excess > 1, scale * growth, scale)
+
+        used = torch.arange(matrix.shape[1], device=count.device) < count.view(-1, 1)
+        source = torch.where(used)[0]
+        edge_index = torch.stack([source, matrix[used].to(torch.long)])
+        shift_vectors = torch.einsum(
+            "ni,nij->nj", shifts[used].to(cells.dtype), cells[index[source]]
+        )
         return edge_index, shift_vectors
 
     def clear_graph(self) -> None:
@@ -1045,8 +1241,9 @@ class AtomsGraph(Data):
             self.clear_graph()
         if "frac" in self._store:
             del self["frac"]
-        if "mask" in self._store:
-            pos[self.positions_mask] = self.pos[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            pos[mask] = self.pos[mask]
         Data.pos.fset(self, pos)
 
     @property
@@ -1085,8 +1282,9 @@ class AtomsGraph(Data):
         frac %= 1
         if "frac" in self._store:
             self.clear_graph()
-        if "mask" in self._store:
-            frac[self.positions_mask] = self.frac[self.positions_mask]
+        if self.has_mask("pos"):
+            mask = self.positions_mask
+            frac[mask] = self.frac[mask]
 
         self.add_batch_attr("frac", frac, type="node")
 
@@ -1157,9 +1355,113 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
-            x[self.mask] = self.x[self.mask]
+        if self.has_mask("x"):
+            mask = self.get_mask("x")
+            x[mask] = self.x[mask]
         Data.x.fset(self, x)
+
+    # ------------------------------------------------------------------
+    # Masks
+    # ------------------------------------------------------------------
+
+    @property
+    def mask(self) -> torch.Tensor:
+        """Atoms that are frozen in *every* modality.
+
+        Without per-modality masks this is simply the stored mask.  Once
+        :attr:`mask_pos` or :attr:`mask_x` is set, it is the intersection of
+        the effective masks of all modalities, so an atom whose position is
+        fixed but whose element is generated does not count as frozen.
+
+        Assigning to ``mask`` freezes the given atoms in all modalities and
+        discards any per-modality masks set before.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for frozen atoms.
+        """
+        if not any(f"mask_{key}" in self._store for key in MASK_MODALITIES):
+            if "mask" not in self._store:
+                raise AttributeError(
+                    f"'{type(self).__name__}' object has no attribute 'mask'"
+                )
+            return self._store["mask"]
+        masks = [self.get_mask(key) for key in MASK_MODALITIES]
+        return functools.reduce(torch.logical_and, masks)
+
+    @mask.setter
+    def mask(self, mask: torch.Tensor) -> None:
+        """Freeze the atoms selected by *mask* in all modalities."""
+        for key in MASK_MODALITIES:
+            name = f"mask_{key}"
+            if name in self._store:
+                del self._store[name]
+                if hasattr(self, "_slice_dict"):
+                    self._slice_dict.pop(name, None)
+                    self._inc_dict.pop(name, None)
+        self._store["mask"] = mask
+
+    @property
+    def mask_pos(self) -> torch.Tensor:
+        """Atoms whose position is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("pos")
+
+    @mask_pos.setter
+    def mask_pos(self, mask: torch.Tensor) -> None:
+        """Set which positions are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_pos", mask, type="node")
+
+    @property
+    def mask_x(self) -> torch.Tensor:
+        """Atoms whose element is frozen, shape ``(n_atoms,)``."""
+        return self.get_mask("x")
+
+    @mask_x.setter
+    def mask_x(self, mask: torch.Tensor) -> None:
+        """Set which elements are frozen, leaving other modalities alone."""
+        self.add_batch_attr("mask_x", mask, type="node")
+
+    def has_modality_mask(self, key: str) -> bool:
+        """Whether *key* has its own mask, as opposed to inheriting ``mask``.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.
+
+        Returns
+        -------
+        bool
+        """
+        return f"mask_{_MASK_KEY_ALIASES.get(key, key)}" in self._store
+
+    def has_mask(self, key: str) -> bool:
+        """Whether any mask, own or inherited, applies to *key*."""
+        return self.has_modality_mask(key) or "mask" in self._store
+
+    def get_mask(self, key: str) -> torch.Tensor:
+        """Return the atom mask that applies to one modality.
+
+        Parameters
+        ----------
+        key: str
+            Noiser key, e.g. ``"pos"``, ``"frac"`` or ``"x"``.  ``"frac"``
+            shares the mask of ``"pos"``.
+
+        Returns
+        -------
+        mask: torch.Tensor
+            Boolean tensor of shape ``(n_atoms,)``, ``True`` for atoms frozen
+            in this modality.  Falls back to the shared ``mask``, and to
+            all-``False`` when the graph carries no mask at all.
+        """
+        name = f"mask_{_MASK_KEY_ALIASES.get(key, key)}"
+        if name in self._store:
+            return self._store[name]
+        if "mask" in self._store:
+            return self._store["mask"]
+        return torch.zeros(self.x.shape[0], dtype=torch.bool, device=self.x.device)
 
     @property
     def positions_mask(self) -> torch.Tensor:
@@ -1174,7 +1476,7 @@ class AtomsGraph(Data):
 
         """
         pos_mask = torch.zeros_like(self.pos, dtype=torch.bool)
-        pos_mask[self.mask, :] = True
+        pos_mask[self.get_mask("pos"), :] = True
         return pos_mask
 
     @property
@@ -1192,6 +1494,9 @@ class AtomsGraph(Data):
     def time(self, t: torch.Tensor) -> None:
         """Set the time of the graph.
 
+        Atoms frozen in every modality carry no noise and get time zero.  An
+        atom that is still free in at least one modality keeps its time.
+
         Parameters
         ----------
         t: torch.Tensor
@@ -1202,8 +1507,8 @@ class AtomsGraph(Data):
         None
 
         """
-        if "mask" in self._store:
-            t = self.apply_mask(t.squeeze()).unsqueeze(1)
+        if any(self.has_mask(key) for key in MASK_MODALITIES):
+            t = self.apply_mask(t.reshape(-1).clone()).unsqueeze(1)
         # self._store.t = t
         self.add_batch_attr("time", t, type="node")
 
@@ -1216,9 +1521,11 @@ class AtomsGraph(Data):
         representation: Optional[Representation]
             The representation of the graph, or ``None`` if not set.
         """
-        if "repr_scalar" in self._store:
-            vector = self._store.get("repr_vector", None)
-            return Representation(scalar=self.repr_scalar, vector=vector)
+        irreps = {
+            degree: self._store[key] for degree, key in self._representation_keys()
+        }
+        if irreps:
+            return Representation(irreps=irreps)
         # Legacy format stored by earlier versions of this code.
         if "repr" in self._store:
             return Representation.from_tensor(self.repr, self.repr_slices, self.repr_ls)
@@ -1238,9 +1545,26 @@ class AtomsGraph(Data):
         None
 
         """
-        self.add_batch_attr("repr_scalar", representation.scalar, type="node")
-        if representation.vector is not None:
-            self.add_batch_attr("repr_vector", representation.vector, type="node")
+        # Drop degrees the new representation does not have, so that nothing from
+        # a previously stored one survives.
+        for degree, key in self._representation_keys():
+            if degree not in representation:
+                del self._store[key]
+                if hasattr(self, "_slice_dict"):
+                    self._slice_dict.pop(key, None)
+                    self._inc_dict.pop(key, None)
+
+        for degree, value in representation.irreps.items():
+            key = _REPR_KEYS.get(degree, f"{_REPR_PREFIX}{degree}")
+            self.add_batch_attr(key, value, type="node")
+
+    def _representation_keys(self) -> List[Tuple[int, str]]:
+        """Return ``(degree, store key)`` of the stored representation tensors."""
+        found = [(d, key) for d, key in _REPR_KEYS.items() if key in self._store]
+        for key in self._store.keys():
+            if key.startswith(_REPR_PREFIX) and key[len(_REPR_PREFIX) :].isdigit():
+                found.append((int(key[len(_REPR_PREFIX) :]), key))
+        return found
 
     def wrap_positions(self, atom_mask: Optional[torch.Tensor] = None) -> None:
         """Wrap the positions of the atoms to the unit cell.
@@ -1272,8 +1596,10 @@ class AtomsGraph(Data):
         self.pos = new_pos
 
 
-    def apply_mask(self, x: torch.Tensor, val: float = 0.0) -> torch.Tensor:
-        """Apply the mask to the tensor x.
+    def apply_mask(
+        self, x: torch.Tensor, val: float = 0.0, key: Optional[str] = None
+    ) -> torch.Tensor:
+        """Apply the mask to the tensor x, in place.
 
         Parameters
         ----------
@@ -1281,6 +1607,11 @@ class AtomsGraph(Data):
             The tensor to apply the mask to.
         val: float
             The value to set the masked values to.
+        key: str, optional
+            Noiser key of the modality *x* belongs to; selects the mask and
+            accepts any tensor with one row per atom.  When omitted, the mask
+            follows from the shape of *x*: :attr:`mask` for ``(n_atoms,)`` and
+            :attr:`positions_mask` for ``(n_atoms, 3)``.
 
         Returns
         -------
@@ -1288,6 +1619,12 @@ class AtomsGraph(Data):
             The tensor with the mask applied.
 
         """
+        if key is not None:
+            mask = self.get_mask(key)
+            if x.shape[0] != mask.shape[0]:
+                raise ValueError("Invalid shape for mask.")
+            x[mask] = val
+            return x
 
         if x.shape == self.mask.shape:
             x[self.mask] = val

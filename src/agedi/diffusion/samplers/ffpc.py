@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Callable, ClassVar, List, Literal, Optional
 
 import torch
 
+from agedi.diffusion.guidance import predict_forces
+
 from .base import Sampler
 
 if TYPE_CHECKING:
@@ -275,16 +277,16 @@ class ForcefieldCorrectorSampler(Sampler):
 
         # --- Step 2: Corrector (Langevin with augmented score) ---
         for i in range(self.corrector_steps):
-            batch = self.score_fn(batch)
+            batch, noisers = self._corrector_score(batch, last)
             if self.regressor_fn is not None:
-                batch = self.regressor_fn(batch)
+                batch = predict_forces(batch, self.regressor_fn, self.noisers, last)
                 # f(t) = (1-t)^zeta, shape (n_atoms, 1) → broadcasts over (n_atoms, 3)
                 f_t = (1.0 - batch.time).clamp(min=0.0).pow(self.mixing_zeta)
                 batch["pos_score"] = (
                     (1.0 - f_t) * batch["pos_score"]
                     + f_t * batch["forces_prediction"]
                 )
-            for noiser in self.noisers[::-1]:
+            for noiser in noisers:
                 batch = noiser.langevin_step(batch, self._corrector_dt)
             batch.wrap_positions()
             self._check_finite(batch, "FFPC augmented Langevin corrector step")

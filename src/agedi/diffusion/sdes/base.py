@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Callable, Dict
+from typing import Callable, Dict, Tuple
 import torch
 
 
@@ -220,3 +220,51 @@ class SDE(ABC):
         var = self.var(t_to) - a**2 * self.var(t_from)
         sigma = torch.sqrt(torch.clamp(var, min=0.0))
         return w(a * x, sigma)
+
+    def signal_ratio(self, t: torch.Tensor, t_earlier: torch.Tensor) -> torch.Tensor:
+        """Squared ratio of the means at *t* and *t_earlier*, DDPM's alpha."""
+        return (self.mean(t) / self.mean(t_earlier)) ** 2
+
+    def reverse_transition(
+        self,
+        x: torch.Tensor,
+        score: torch.Tensor,
+        t_from: torch.Tensor,
+        t_to: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        r"""Mean and standard deviation of an ancestral step back in time.
+
+        The score gives an estimate of the clean state,
+        :math:`\hat x_0 = (x_t + \sigma_t^2 s) / \mu_t`.  The step samples
+        :math:`q(x_{t_{to}} \mid x_{t_{from}}, \hat x_0)`, which is exact for any step
+        size if the estimate is (Ho et al. 2020, eq. 7, and Song et al. 2021,
+        eq. 47):
+
+        .. math::
+            a = \mu_{from} / \mu_{to}, \qquad
+            v = \sigma_{from}^2 - a^2 \sigma_{to}^2, \qquad
+            \text{mean} = (x + v s) / a, \qquad
+            \text{std} = \sqrt{v} \, \sigma_{to} / \sigma_{from}
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            The state at time ``t_from``.
+        score : torch.Tensor
+            The score :math:`\nabla_x \log p(x)` at ``t_from``.
+        t_from, t_to : torch.Tensor
+            The current time and the earlier one to step to.
+
+        Returns
+        -------
+        mean, std : torch.Tensor
+            Of the normal distribution of the state at ``t_to``.  The standard
+            deviation has the shape of the times.
+        """
+        var_from, var_to = self.var(t_from), self.var(t_to)
+        # Schedules that destroy all signal at t=1 would give 1 / 0.
+        a = torch.clamp(self.mean(t_from) / self.mean(t_to), min=1e-3)
+        v = torch.clamp(var_from - a**2 * var_to, min=0.0)
+        # At t=0, where frozen atoms are, the variance and with it v vanish.
+        ratio = var_to / torch.where(var_from > 0, var_from, torch.ones_like(var_from))
+        return (x + v * score) / a, torch.sqrt(v * torch.clamp(ratio, min=0.0))

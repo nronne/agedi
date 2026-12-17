@@ -191,6 +191,53 @@ class Types(Noiser):
             hparams["type_map"] = self._type_map
         return hparams
 
+    def encode_types(self, numbers: torch.Tensor) -> torch.Tensor:
+        """Convert atomic numbers to the indices this noiser diffuses over.
+
+        Parameters
+        ----------
+        numbers : torch.Tensor
+            Atomic numbers.
+
+        Returns
+        -------
+        torch.Tensor
+            Compact indices when a ``type_map`` is configured, otherwise
+            *numbers* unchanged.
+
+        Raises
+        ------
+        ValueError
+            If an element is not part of the ``type_map``.
+        """
+        if self._type_map is None:
+            return numbers
+        unknown = sorted(set(numbers.unique().tolist()) - set(self._type_map))
+        if unknown:
+            raise ValueError(
+                f"Atomic numbers {unknown} are not in the type_map "
+                f"{self._type_map} this model was trained with."
+            )
+        return self._lookup(self._atomic_to_compact, numbers)
+
+    def decode_types(self, types: torch.Tensor) -> torch.Tensor:
+        """Convert the indices this noiser diffuses over to atomic numbers.
+
+        The inverse of :meth:`encode_types`; masked atoms become 0.
+        """
+        if self._type_map is None:
+            return types
+        return self._lookup(self._type_map_tensor, types)
+
+    @staticmethod
+    def _lookup(table: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+        """Index *table* on the device of *index*.
+
+        The model keeps its noisers in a plain list, so moving it to a GPU leaves
+        their tensors behind.
+        """
+        return table.to(index.device)[index]
+
     def _noise(self, batch: AtomsGraph) -> AtomsGraph:
         """Noises the attribute of the atomistic structure.
 
@@ -209,12 +256,17 @@ class Types(Noiser):
         """
         if self._type_map is not None:
             # Remap atomic numbers → compact indices before noising.
-            batch[self.key] = self._atomic_to_compact[batch[self.key]]
+            batch[self.key] = self._lookup(self._atomic_to_compact, batch[self.key])
 
         time = batch.time
         sigma = self.noise_schedule.total_noise(time)
         types = batch[self.key]
         noised_types = self.sample_transition(types, sigma.reshape(-1))
+        if batch.has_modality_mask(self.key):
+            # Only with an explicit element mask: under the shared ``mask``,
+            # frozen atoms sit at t=0 and keep the schedule's small residual
+            # absorption probability, as in earlier releases.
+            noised_types = torch.where(batch.get_mask(self.key), types, noised_types)
 
         batch[self.key + "_noise"] = noised_types - types
         batch[self.key] = noised_types
@@ -247,9 +299,10 @@ class Types(Noiser):
         score = batch[self.key + "_score"].exp()
         if self.sampling_mask is not None:
             norm = score[:,1:].sum(dim=-1, keepdim=True)
-            score = score * self.sampling_mask
+            sampling_mask = self.sampling_mask.to(score.device)
+            score = score * sampling_mask
             # get the same norm as the original score
-            score[:, 1:] *= (self.sampling_mask[1:] / norm)
+            score[:, 1:] *= (sampling_mask[1:] / norm)
 
 
 
@@ -268,12 +321,51 @@ class Types(Noiser):
             rev_rate = delta_t * dsigma * self.reverse_rate(types, score)
             new_types = self.sample_rate(dist, types, rev_rate)
 
+        return self._set_types(batch, new_types, last)
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        r"""Sample the types at the earlier time given the predicted clean types.
+
+        The score of a masked atom is proportional to the probabilities of its clean
+        type.  Given the clean type, an atom that is masked at total noise
+        :math:`\sigma` is not yet masked at :math:`\sigma' < \sigma` with probability
+        :math:`(e^{\sigma - \sigma'} - 1) / (e^\sigma - 1)`.  This is the posterior that
+        D3PM (Austin et al. 2021) samples for its absorbing state.  Atoms that have
+        a type keep it, and the last step leaves no atom masked.
+        """
+        types = batch[self.key]
+        probs = torch.softmax(batch[self.key + "_score"][:, 1:], dim=-1)
+        if self.sampling_mask is not None:
+            probs = probs * self.sampling_mask[1:].to(probs.device)
+            probs = probs / probs.sum(dim=-1, keepdim=True)
+
+        if last:
+            unmask = torch.ones_like(probs[:, :1])
+        else:
+            sigma = self.noise_schedule.total_noise(batch.time)
+            earlier = self.noise_schedule.total_noise(
+                self._earlier_time(batch.time, delta_t)
+            )
+            unmask = torch.expm1(sigma - earlier) / torch.expm1(sigma)
+        probs = torch.cat([1 - unmask, unmask * probs], dim=-1)
+        sampled = self.distribution.get_callable(batch)(probs)
+        return self._set_types(batch, torch.where(types == 0, sampled, types), last)
+
+    def _set_types(
+        self, batch: AtomsGraph, new_types: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Store new types, keeping frozen ones; as atomic numbers if *last*."""
+        types = batch[self.key]
+        if batch.has_modality_mask(self.key):
+            new_types = torch.where(batch.get_mask(self.key), types, new_types)
+
         batch[self.key] = new_types
 
-        if last and self._type_map is not None:
-            # Convert compact indices back to atomic numbers so that
-            # batch.to_atoms() produces valid ASE Atoms objects.
-            batch[self.key] = self._type_map_tensor[new_types]
+        if last:
+            # Atomic numbers, so that batch.to_atoms() produces valid ASE Atoms objects.
+            batch[self.key] = self.decode_types(new_types)
 
         return batch
 
@@ -304,7 +396,11 @@ class Types(Noiser):
         dsigma = self.noise_schedule.rate_noise(time)
 
         losses = self.score_entropy(score, sigma, noised_types, types)
-        loss = (dsigma * losses).mean()
+        if batch.has_modality_mask(self.key):
+            losses = batch.apply_mask(losses, key=self.key)
+        # dsigma is (n_atoms, 1) and losses (n_atoms,): flatten, or the product
+        # broadcasts to (n_atoms, n_atoms) and loses the per-atom weighting.
+        loss = (dsigma.reshape(-1) * losses).mean()
 
         return loss
 
@@ -500,7 +596,7 @@ class Types(Noiser):
         See :meth:`~agedi.diffusion.noisers.Noiser.forward_marginal`.
         """
         if self._type_map is not None:
-            ref = self._atomic_to_compact[ref]
+            ref = self._lookup(self._atomic_to_compact, ref)
         sigma = self.noise_schedule.total_noise(batch.time).reshape(-1)
         return self.sample_transition(ref, sigma)
 

@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Callable, ClassVar, Dict, List
 
 import torch
 
+from agedi.diffusion.guidance import call_with_elements
+
 if TYPE_CHECKING:
     from agedi.data import AtomsGraph
     from agedi.diffusion.noisers import Noiser
@@ -43,6 +45,7 @@ class Sampler(abc.ABC):
     Built-in aliases (populated in ``samplers/__init__.py``):
 
     * ``"em"``       — :class:`~agedi.diffusion.samplers.EulerMaruyamaSampler`
+    * ``"ancestral"`` — :class:`~agedi.diffusion.samplers.AncestralSampler`
     * ``"pc"``       — :class:`~agedi.diffusion.samplers.PredictorCorrectorSampler`
     * ``"heun"``     — :class:`~agedi.diffusion.samplers.HeunSampler`
     * ``"ddim"``     — :class:`~agedi.diffusion.samplers.ProbabilityFlowODESampler`
@@ -75,6 +78,23 @@ class Sampler(abc.ABC):
         #: :meth:`step` returned.  ``_sample_batch`` uses this to decide whether
         #: the final structure still needs appending after the loop ends.
         self._pending_includes_final: bool = False
+
+    def _corrector_score(
+        self, batch: "AtomsGraph", last: bool
+    ) -> "tuple[AtomsGraph, List[Noiser]]":
+        """Evaluate the score for a corrector that runs after the predictor.
+
+        The last predictor step settles the elements and converts them to atomic
+        numbers.  The score model expects the indices of the ``type_map``, so it gets
+        those for the duration of the call, and the elements are not corrected any more.
+
+        Returns the batch and the noisers to correct, in reverse order.
+        """
+        noisers = self.noisers[::-1]
+        if not last:
+            return self.score_fn(batch), noisers
+        batch = call_with_elements(self.score_fn, batch, noisers, to="indices")
+        return batch, [n for n in noisers if not hasattr(n, "encode_types")]
 
     def _reset_pending(self) -> None:
         """Clear frame-capture state.  Call at the top of every :meth:`step`."""

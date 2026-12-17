@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
 from torch_geometric.data import Batch
 from tqdm import tqdm
 
-from agedi.data import AtomsGraph
+from agedi.data import MASK_MODALITIES, AtomsGraph
 from agedi.diffusion.noisers import Noiser
 
 from .guidance import (
@@ -28,6 +28,7 @@ from .guidance import (
     force_field_guidance_step,
     max_force_per_graph,
     post_diffusion_relaxation_step,
+    predict_forces,
     reassert_known_positions,
 )
 from .novelty import (
@@ -129,11 +130,29 @@ class Diffusion:
         if not set(self.noiser_keys) == set(self.score_keys):
             raise ValueError("Keys of noisers and score model heads do not match")
 
+        if self._generates_cell and "pos" in self.noiser_keys:
+            raise ValueError(
+                "A Cell noiser cannot be combined with a Cartesian positions "
+                "noiser: changing the cell would move the atoms. Use "
+                "FractionalPositions, or a Cell with dof='frozen'."
+            )
+
+        #: Number of training structures of each size, ``{n_atoms: count}``.
+        self.n_atoms_distribution: Optional[Dict[int, int]] = None
+
         # Lazily-compiled reverse step; populated on first access of the
         # compiled_reverse_step property.  Cached per-instance so that two
         # Diffusion objects with different architectures do not share a
         # compiled kernel.
         self._compiled_reverse_step = None
+
+    @property
+    def _generates_cell(self) -> bool:
+        """Whether a noiser changes the unit cell."""
+        return any(
+            noiser.key == "cell" and not getattr(noiser, "is_frozen", False)
+            for noiser in self.noisers
+        )
 
     @property
     def device(self) -> torch.device:
@@ -258,7 +277,7 @@ class Diffusion:
         if self.regressor_model is not None and force_field_guidance > 0.0:
             if timings is None:
                 batch = self.force_field_guidance_step(
-                    batch, force_field_guidance * delta_t
+                    batch, force_field_guidance * delta_t, last=last
                 )
                 batch.wrap_positions()
                 batch.update_graph()
@@ -270,6 +289,7 @@ class Diffusion:
                     self.force_field_guidance_step,
                     batch,
                     force_field_guidance * delta_t,
+                    last=last,
                 )
                 self._time_sampling_call(
                     batch.pos.device,
@@ -422,6 +442,7 @@ class Diffusion:
         batch: AtomsGraph,
         scale: float,
         max_step_size: float = 0.1,
+        last: bool = True,
     ) -> AtomsGraph:
         """Apply one force-field guidance step.
 
@@ -433,6 +454,9 @@ class Diffusion:
             Base scale of the force field guidance.
         max_step_size : float, optional
             Maximum allowed step size magnitude.
+        last : bool, optional
+            Whether *batch* has atomic numbers, as after the last step and by default.
+            Otherwise its elements are indices of the ``type_map``.
 
         Returns
         -------
@@ -441,7 +465,9 @@ class Diffusion:
         """
         return force_field_guidance_step(
             batch,
-            self.regressor_model,
+            None
+            if self.regressor_model is None
+            else lambda b: predict_forces(b, self.regressor_model, self.noisers, last),
             self.lbfgs_step_sizer,
             scale=scale,
             zeta=self.zeta,
@@ -531,32 +557,31 @@ class Diffusion:
         for k, v in kwargs.items():
             setattr(graph, k, v)
 
-        for noiser in self.noisers[::-1]:
+        # The cell goes first, since positions are drawn relative to it.
+        for noiser in sorted(self.noisers[::-1], key=lambda n: n.key != "cell"):
             noiser.initialize_graph(graph)
 
         if template is not None:
+            template_masks, template_values = self._prepare_template(template)
+
             new_graph = template.clone()
+            # The template's own masks have the wrong length for the combined
+            # graph and would interfere with the assignments below.
+            for name in ("mask", *(f"mask_{key}" for key in MASK_MODALITIES)):
+                if name in new_graph._store:
+                    del new_graph._store[name]
 
-            setattr(
-                new_graph,
-                "x",
-                torch.cat([template.x, graph.x]),
-            )
+            setattr(new_graph, "x", torch.cat([template_values["x"], graph.x]))
+            setattr(new_graph, "pos", torch.cat([template_values["pos"], graph.pos]))
 
-            setattr(
-                new_graph,
-                "pos",
-                torch.cat([template.pos, graph.pos]),
-            )
-
+            generated = torch.zeros_like(graph.x, dtype=torch.bool)
             setattr(
                 new_graph,
                 "mask",
-                torch.cat([
-                    torch.ones_like(template.x, dtype=torch.bool),
-                    torch.zeros_like(graph.x, dtype=torch.bool),
-                ]),
+                torch.cat([torch.ones_like(template.x, dtype=torch.bool), generated]),
             )
+            for key, template_mask in template_masks.items():
+                setattr(new_graph, f"mask_{key}", torch.cat([template_mask, generated]))
 
             setattr(new_graph, "n_atoms", template.n_atoms + graph.n_atoms)
 
@@ -570,6 +595,59 @@ class Diffusion:
                 setattr(new_graph, "pbc", pbc)
 
         return new_graph
+
+    def _prepare_template(
+        self, template: AtomsGraph
+    ) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        """Resolve which parts of a template are frozen, and its start values.
+
+        A template is frozen entirely unless it carries its own
+        ``mask_pos`` / ``mask_x``.  Template atoms left free in a modality by
+        such a mask start from that noiser's prior, like generated atoms.
+
+        Parameters
+        ----------
+        template : AtomsGraph
+            The template, with elements given as atomic numbers.
+
+        Returns
+        -------
+        masks : dict
+            The template's own per-modality masks, by modality.
+        values : dict
+            Starting ``"x"`` and ``"pos"`` of the template atoms.
+        """
+        masks = {
+            key: template.get_mask(key)
+            for key in MASK_MODALITIES
+            if template.has_modality_mask(key)
+        }
+        values = {"x": template.x, "pos": template.pos}
+
+        for noiser in self.noisers[::-1]:
+            key = noiser.key
+            if key == "frac":
+                frozen = masks.get("pos")
+                if frozen is not None:
+                    prior = template.frac_to_pos(noiser.prior.get_callable(template)())
+                    values["pos"] = torch.where(
+                        frozen.unsqueeze(1), values["pos"], prior.to(values["pos"])
+                    )
+                continue
+            if key not in values:
+                continue
+            frozen = masks.get(key)
+            value = values[key]
+            if hasattr(noiser, "encode_types"):
+                known = value if frozen is None else torch.where(frozen, value, 0)
+                value = noiser.encode_types(known)
+            if frozen is not None:
+                prior = noiser.prior.get_callable(template)()
+                select = self._expand_mask_like(frozen, value)
+                value = torch.where(select, value, prior.to(value))
+            values[key] = value
+
+        return masks, values
 
     @staticmethod
     def _expand_mask_like(mask: torch.Tensor, tensor: torch.Tensor) -> torch.Tensor:
@@ -638,7 +716,7 @@ class Diffusion:
 
         for noiser in self.noisers:
             key = noiser.key
-            ref = graph[key].clone()
+            ref = getattr(graph, key).clone()
             graph.add_batch_attr(key + "0", ref, type="node")
 
             marginal = noiser.forward_marginal(graph, ref)
@@ -912,7 +990,7 @@ class Diffusion:
         save_corrector_frames : bool, optional
             Also record every Langevin corrector sub-step in the saved
             trajectory.  Only meaningful together with *save_trajectory* and a
-            sampler that runs correctors (``"pc"`` / ``"ffpc"``).  ``False``
+            sampler that runs correctors (``"pc"`` / ``"ffpc"`` / ``"ancestral"``).  ``False``
             (default) records one frame per outer diffusion step.
         t_start : float, optional
             Starting diffusion time.  ``1.0`` (default) runs the full reverse
@@ -1026,7 +1104,9 @@ class Diffusion:
             if save_trajectory:
                 path.append(batch.to_data_list())
 
-            batch.add_batch_attr("time", ts[i].repeat(batch.x.shape[0], 1), type="node")
+            # Through the setter, so that fully frozen atoms sit at t=0 exactly
+            # as they do in training.
+            batch.time = ts[i].repeat(batch.x.shape[0], 1)
             last_step = i == steps - 1
 
             if is_compiled:
@@ -1077,6 +1157,7 @@ class Diffusion:
                             self.force_field_guidance_step,
                             batch,
                             force_field_guidance * dt,
+                            last=last_step,
                         )
                         timings.force_field_calls += 1
                         pre_wrap_pos = batch.pos.clone()
@@ -1102,7 +1183,7 @@ class Diffusion:
                             timings.guidance_neighbor_list_rebuilds += 1
                     else:
                         batch = self.force_field_guidance_step(
-                            batch, force_field_guidance * dt
+                            batch, force_field_guidance * dt, last=last_step
                         )
                         pre_wrap_pos = batch.pos.clone()
                         batch.wrap_positions()
@@ -1126,6 +1207,8 @@ class Diffusion:
                             novelty_guidance,
                             dt,
                             novelty_calibrator,
+                            noisers=self.noisers,
+                            last=last_step,
                         )
                         timings.novelty_guidance_calls += 1
                     else:
@@ -1136,6 +1219,8 @@ class Diffusion:
                             novelty_guidance,
                             dt,
                             novelty_calibrator,
+                            noisers=self.noisers,
+                            last=last_step,
                         )
                     _SamplerCls._check_finite(batch, "novelty guidance")
                     batch.wrap_positions()
@@ -1298,6 +1383,7 @@ class Diffusion:
         save_corrector_frames: bool = False,
         t_start: float = 1.0,
         graph_factory: Optional[Callable[[], AtomsGraph]] = None,
+        sizes: Optional[List[int]] = None,
         **kwargs,
     ) -> List[AtomsGraph]:
         """Build *N* graphs from priors and run the sampling loop.
@@ -1342,6 +1428,8 @@ class Diffusion:
             initial (unbatched) graph.  Used by :meth:`inpaint` to build
             graphs from an existing structure rather than from noiser priors;
             *kwargs* is ignored when this is provided.
+        sizes : list of int, optional
+            Number of atoms of each structure, overriding ``n_atoms``.
         **kwargs
             Keyword arguments forwarded to :meth:`_initialize_graph`.  Ignored
             when *graph_factory* is given.
@@ -1357,7 +1445,9 @@ class Diffusion:
 
         data = []
         init_start = time.perf_counter()
-        for _ in range(N):
+        for i in range(N):
+            if sizes is not None:
+                kwargs["n_atoms"] = torch.tensor([[sizes[i]]])
             if graph_factory is not None:
                 data.append(graph_factory())
             else:
@@ -1427,7 +1517,7 @@ class Diffusion:
         steps: Optional[int] = 500,
         cutoff: Optional[float] = 6.0,
         eps: Optional[float] = 1e-3,
-        n_atoms: Optional[int] = None,
+        n_atoms: Optional[Union[int, Sequence[int]]] = None,
         atomic_numbers: Optional[List[int]] = None,
         formula: Optional[str] = None,
         positions: Optional[np.ndarray] = None,
@@ -1460,7 +1550,9 @@ class Diffusion:
           (key ``"x"``), or derivable from ``formula``.
         * ``positions`` -- required when no positions-noiser is configured
           (type-only diffusion).
-        * ``cell`` -- required for periodic systems when no ``template`` is given.
+        * ``cell`` -- required for periodic systems when no ``template`` is given,
+          unless the model generates it.  Models of 2D materials use only the
+          length of c from it, and otherwise the mean of the training data.
           Not required when ``pbc=[False, False, False]``.
         * ``pbc`` -- optional; defaults to ``[True, True, True]``.  Pass
           ``[False, False, False]`` for non-periodic systems.
@@ -1480,8 +1572,10 @@ class Diffusion:
             Cutoff radius for the neighbour list.
         eps : float, optional
             Minimum time value at the end of the trajectory.
-        n_atoms : int, optional
-            Number of atoms per structure.
+        n_atoms : int or sequence of int, optional
+            Number of atoms per structure.  A sequence of length *N* gives
+            every structure its own size, which requires that elements and
+            positions are both generated.
         atomic_numbers : List[int], optional
             Atomic numbers of the atoms to generate.
         formula : str, optional
@@ -1527,7 +1621,7 @@ class Diffusion:
         save_corrector_frames : bool, optional
             Additionally record every Langevin corrector sub-step, giving a
             complete frame-by-frame trajectory.  Requires *save_trajectory* and
-            a sampler that runs correctors (``"pc"`` / ``"ffpc"``, or
+            a sampler that runs correctors (``"pc"`` / ``"ffpc"`` / ``"ancestral"``, or
             ``corrector_steps > 0``).  This multiplies the trajectory length by
             roughly ``corrector_steps``, so it is off by default.
         print_timings : bool, optional
@@ -1545,6 +1639,7 @@ class Diffusion:
             Available string aliases:
 
             * ``"em"``       — Euler-Maruyama (default)
+            * ``"ancestral"`` — Ancestral sampling, as in DDPM and MatterGen
             * ``"pc"``       — Predictor-corrector (use with *corrector_steps*)
             * ``"heun"``     — Stochastic Heun, 2nd-order (2 score calls/step)
             * ``"ddim"``     — Deterministic probability-flow ODE (DDIM)
@@ -1597,6 +1692,21 @@ class Diffusion:
             if atomic_numbers is None and "x" not in self.noiser_keys:
                 atomic_numbers = _formula_atoms.get_atomic_numbers().tolist()
 
+        if self._generates_cell:
+            if template is not None:
+                raise ValueError(
+                    "Templates are not supported by models that generate the cell."
+                )
+            if cell is not None and any(
+                getattr(n, "dof", None) == "full" for n in self.noisers
+            ):
+                raise ValueError("This model generates the cell; do not pass one.")
+            if compile:
+                raise ValueError(
+                    "compile=True is not supported by models that generate the "
+                    "cell: its buffers are sized for the initial cell."
+                )
+
         # When a template is provided but no cell is given, borrow the
         # template's cell so noiser priors (e.g. UniformCell) can use it.
         if template is not None and cell is None:
@@ -1637,6 +1747,20 @@ class Diffusion:
             "novelty_calibrator": novelty_calibrator,
         }
         self.zeta = ff_guidance.zeta
+
+        sizes: Optional[List[int]] = None
+        if n_atoms is not None and not isinstance(n_atoms, (int, np.integer)):
+            sizes = [int(n) for n in n_atoms]
+            if len(sizes) != N:
+                raise ValueError(f"Got {len(sizes)} values of n_atoms for N={N}.")
+            if min(sizes) < 1:
+                raise ValueError("n_atoms must be positive.")
+            if atomic_numbers is not None or positions is not None:
+                raise ValueError(
+                    "Different n_atoms per structure cannot be combined with "
+                    "fixed atomic numbers, a formula or fixed positions."
+                )
+            n_atoms = sizes[0]
 
         if n_atoms is not None:
             kwargs["n_atoms"] = torch.tensor([n_atoms]).reshape(1, 1)
@@ -1703,18 +1827,21 @@ class Diffusion:
                 _console.print(f"Sampling batch {i + 1}/{n_batches}...")
                 out += self._sample(
                     batch_size, steps, cutoff, eps, ff_guidance.guidance,
+                    sizes=sizes and sizes[i * batch_size : (i + 1) * batch_size],
                     **sample_kwargs, **kwargs,
                 )
             if n_remainder > 0:
                 _console.print(f"Sampling batch {n_batches}/{n_batches}...")
                 out += self._sample(
                     n_remainder, steps, cutoff, eps, ff_guidance.guidance,
+                    sizes=sizes and sizes[-n_remainder:],
                     **sample_kwargs, **kwargs,
                 )
             return out
         else:
             return self._sample(
                 N, steps, cutoff, eps, ff_guidance.guidance,
+                sizes=sizes,
                 **sample_kwargs, **kwargs,
             )
 
@@ -1843,6 +1970,11 @@ class Diffusion:
 
         if ff_guidance is None:
             ff_guidance = ForcefieldGuidanceConfig()
+
+        if self._generates_cell:
+            raise ValueError(
+                "inpaint() does not support models that generate the cell."
+            )
 
         self.score_model.sample_mode()
 

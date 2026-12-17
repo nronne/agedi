@@ -44,6 +44,14 @@ click.rich_click.OPTION_GROUPS.update(
                 ],
             },
             {
+                "name": "Ancestral Sampler Options",
+                "options": [
+                    "--ancestral_corrector_steps",
+                    "--ancestral_snr_positions",
+                    "--ancestral_snr_cell",
+                ],
+            },
+            {
                 "name": "FFPC Sampler Options",
                 "options": [
                     "--ffpc_corrector_steps",
@@ -138,7 +146,7 @@ def _parse_str_list(value):
 @click.option("--name", type=str, show_default=True, default="inpainted")
 @click.option(
     "--sampler",
-    type=click.Choice(["em", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
+    type=click.Choice(["em", "ancestral", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
     default=None,
     show_default=True,
     help="Inner reverse-diffusion sampler wrapped by the inpainting logic.",
@@ -150,6 +158,27 @@ def _parse_str_list(value):
 @click.option(
     "--jump_length", type=int, show_default=True, default=1,
     help="Sub-steps per resampling pass before jumping back. Only used when --n_resample > 1.",
+)
+@click.option(
+    "--ancestral_corrector_steps",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Langevin steps before each step of the ancestral sampler; MatterGen uses 1 (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_positions",
+    type=float,
+    default=0.4,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the positions (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_cell",
+    type=float,
+    default=0.2,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the cell (ancestral only).",
 )
 @click.option("--ffpc_corrector_steps", type=int, default=1, show_default=True)
 @click.option("--ffpc_corrector_step_size", type=float, default=1e-3, show_default=True)
@@ -211,7 +240,13 @@ def inpaint(path: str, structure_path: str, **kwargs) -> None:
 
     _sampler = kwargs["sampler"]
     _sampler_kwargs = None
-    if _sampler == "ffpc":
+    if _sampler == "ancestral":
+        _sampler_kwargs = dict(
+            corrector_steps=kwargs["ancestral_corrector_steps"],
+            snr_positions=kwargs["ancestral_snr_positions"],
+            snr_cell=kwargs["ancestral_snr_cell"],
+        )
+    elif _sampler == "ffpc":
         _sampler_kwargs = dict(
             corrector_steps=kwargs["ffpc_corrector_steps"],
             corrector_step_size=kwargs["ffpc_corrector_step_size"],

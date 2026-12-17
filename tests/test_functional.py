@@ -1884,3 +1884,28 @@ def test_select_atoms_from_atoms_reads_inpaint_mask_array():
     atoms.arrays["inpaint_mask"] = np.array([True, False, False])
     mask = select_atoms(atoms, from_atoms=True)
     assert mask.tolist() == [True, False, False]
+
+
+def test_train_from_config_trains_without_mocks(tmp_path, monkeypatch):
+    """It used to call itself until the recursion limit."""
+    from ase.build import bulk
+    from ase.io import write
+
+    # The neighbour list does not support Apple GPUs.
+    import lightning
+
+    monkeypatch.setattr(
+        "agedi.api.training.Trainer",
+        lambda **kwargs: lightning.Trainer(**{**kwargs, "accelerator": "cpu"}),
+    )
+    write(tmp_path / "data.traj", [bulk("Cu")] * 10)
+    _, _, trainer = train_from_config(
+        {
+            "data_path": str(tmp_path / "data.traj"),
+            "feature_size": 8,
+            "n_blocks": 1,
+            "epochs": 1,
+            "log_dir": str(tmp_path / "logs"),
+        }
+    )
+    assert trainer.current_epoch == 1

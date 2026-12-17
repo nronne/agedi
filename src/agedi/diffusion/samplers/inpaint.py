@@ -186,7 +186,7 @@ class InpaintingSampler(Sampler):
         for noiser in self.noisers:
             key = noiser.key
             ref = batch[key + "0"]
-            current = batch[key]
+            current = getattr(batch, key)
 
             if exact:
                 new_val = ref
@@ -211,7 +211,7 @@ class InpaintingSampler(Sampler):
             for noiser in self.noisers:
                 key = noiser.key
                 ref = batch[key + "0"]
-                current = batch[key]
+                current = getattr(batch, key)
                 mask = self._expand_like(known, current)
                 setattr(batch, key, torch.where(mask, ref, current))
 
@@ -233,7 +233,7 @@ class InpaintingSampler(Sampler):
         """
         for noiser in self.noisers:
             key = noiser.key
-            current = batch[key]
+            current = getattr(batch, key)
             new_val = noiser.renoise(batch, current, t_from, t_to)
             setattr(batch, key, new_val)
 

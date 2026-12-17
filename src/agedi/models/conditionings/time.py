@@ -1,5 +1,7 @@
-import torch
+import math
 from typing import Dict
+
+import torch
 
 from .base import Conditioning
 
@@ -104,4 +106,53 @@ class TimeConditioning(Conditioning):
         self.concatenate(batch, c)
 
         return batch
-    
+
+
+class SinusoidalTimeConditioning(TimeConditioning):
+    r"""Condition the model on the time t, encoded at many frequencies.
+
+    The encoding of transformers and DDPM: sines and cosines of
+    :math:`s \, t \, \omega_k` with frequencies :math:`\omega_k` spaced
+    geometrically from 1 down to about ``1 / max_period``.  Unlike the single pair
+    of :class:`TimeConditioning`, it can tell nearby times apart.
+
+    Parameters
+    ----------
+    output_dim : int, optional
+        Size of the encoding, an even number.
+    scale : float, optional
+        Factor :math:`s` on the time, which runs from 0 to 1.  The default of 1000
+        is that of DDPM, where times are step numbers.  MatterGen uses 1.
+    max_period : float, optional
+        Sets the lowest frequency.
+    """
+
+    def __init__(
+        self,
+        output_dim: int = 128,
+        scale: float = 1000.0,
+        max_period: float = 10000.0,
+        **kwargs,
+    ) -> None:
+        """Initialise the encoding."""
+        if output_dim < 2 or output_dim % 2:
+            raise ValueError(f"output_dim must be a positive even number, got {output_dim}")
+        super().__init__(output_dim=output_dim, **kwargs)
+        self.scale = float(scale)
+        self.max_period = float(max_period)
+        k = torch.arange(output_dim // 2)
+        frequencies = torch.exp(-math.log(max_period) * 2 * k / output_dim)
+        self.register_buffer("frequencies", frequencies, persistent=False)
+
+    def get_hparams(self) -> Dict:
+        """Return hyperparameters for this time conditioning module."""
+        return {
+            **super().get_hparams(),
+            "scale": self.scale,
+            "max_period": self.max_period,
+        }
+
+    def get_conditioning(self, t: torch.Tensor) -> torch.Tensor:
+        """Encode times ``(n_nodes, 1)`` as ``(n_nodes, output_dim, 1)``."""
+        angles = self.scale * t * self.frequencies.to(t.dtype)
+        return torch.cat([angles.sin(), angles.cos()], dim=-1).unsqueeze(-1)

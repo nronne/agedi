@@ -1242,9 +1242,9 @@ def test_sample_calibrates_sigma_from_the_archive(score_model, monkeypatch):
     seen = []
     real_step = novelty.novelty_guidance_step
 
-    def spy(batch, score_model_, archive, config, dt=1.0, calibrator=None):
+    def spy(batch, score_model_, archive, config, dt=1.0, calibrator=None, **kwargs):
         seen.append((config.sigma, float(dt)))
-        return real_step(batch, score_model_, archive, config, dt, calibrator)
+        return real_step(batch, score_model_, archive, config, dt, calibrator, **kwargs)
 
     monkeypatch.setattr("agedi.diffusion.diffusion.novelty_guidance_step", spy)
 

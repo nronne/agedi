@@ -32,6 +32,11 @@ class Noiser(ABC, torch.nn.Module):
     """
 
     _key: str
+    #: ``True`` when the network output has one fixed meaning, so that the
+    #: ``prediction_type``, ``sampler`` and ``loss_weighting`` settings of
+    #: :func:`~agedi.functional.create_diffusion` must not be applied.
+    fixed_parameterization: ClassVar[bool] = False
+
     _registry: ClassVar[Dict[str, "Callable[..., Noiser]"]] = {}  # type: ignore[name-defined]
 
     def __init__(
@@ -206,6 +211,98 @@ class Noiser(ABC, torch.nn.Module):
 
         """
         return self._denoise(batch, delta_t, last)
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Step from ``batch.time`` to ``batch.time - delta_t`` by ancestral sampling.
+
+        Samples the earlier state given the current one and the clean state that
+        the network predicts, instead of discretising the reverse SDE.  Used by
+        :class:`~agedi.diffusion.samplers.AncestralSampler`.
+
+        Parameters
+        ----------
+        batch : AtomsGraph
+            The structures, with the network output in ``batch[key + "_score"]``.
+        delta_t : torch.Tensor
+            The size of the time step.
+        last : bool
+            Whether this is the last step, which adds no noise.
+
+        Returns
+        -------
+        AtomsGraph
+            The structures at the earlier time.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement ancestral_step(), "
+            "required for sampler='ancestral'."
+        )
+
+    def langevin_correction(
+        self,
+        batch: AtomsGraph,
+        delta_t: torch.Tensor,
+        snr: float,
+        max_step_size: float = 1e6,
+    ) -> AtomsGraph:
+        r"""Langevin step at constant time, with the step size of Song et al. 2021.
+
+        Moves the state :math:`x` towards the distribution of its noise level,
+
+        .. math::
+            x \leftarrow x + \epsilon s + \sqrt{2 \epsilon} \, z, \qquad
+            \epsilon = 2 \alpha \left(\mathrm{snr} \, \|z\| / \|s\|\right)^2
+
+        with the score :math:`s`, unit noise :math:`z` and
+        :math:`\alpha = (\mu_t / \mu_{t - \Delta t})^2`, which is 1 for a
+        variance-exploding SDE.  As in MatterGen, the norms are taken over a structure
+        and averaged over the batch.  Used by
+        :class:`~agedi.diffusion.samplers.AncestralSampler`, unlike
+        :meth:`langevin_step`, which is a step of the reverse SDE of given size.
+
+        Parameters
+        ----------
+        batch : AtomsGraph
+            The structures, with the network output in ``batch[key + "_score"]``.
+        delta_t : torch.Tensor
+            The time step of the sampler, which enters through :math:`\alpha`.
+        snr : float
+            Size of the score term relative to the noise term.
+        max_step_size : float, optional
+            Upper limit of :math:`\epsilon`.
+
+        Returns
+        -------
+        AtomsGraph
+            The corrected structures, at the same time.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement langevin_correction()."
+        )
+
+    @staticmethod
+    def _langevin_step_size(
+        score_square: torch.Tensor,
+        noise_square: torch.Tensor,
+        snr: float,
+        max_step_size: float,
+    ) -> torch.Tensor:
+        """Step size without the factor alpha, from the squared norms ``(n_graphs,)``.
+
+        Zero if the score vanishes everywhere, where MatterGen takes the largest step.
+        Not moving leaves the distribution unchanged as well, and cannot blow up.
+        """
+        score_norm, noise_norm = (x.sqrt().mean() for x in (score_square, noise_square))
+        step = 2 * (snr * noise_norm / score_norm) ** 2
+        step = torch.where(score_norm > 0, step, torch.zeros_like(step))
+        return torch.clamp(step, max=max_step_size)
+
+    @staticmethod
+    def _earlier_time(time: torch.Tensor, delta_t: torch.Tensor) -> torch.Tensor:
+        """Return ``time - delta_t``, but not less than zero."""
+        return torch.clamp(time - delta_t, min=0.0)
 
     def loss(self, batch: AtomsGraph) -> float:
         """Compute the training loss.

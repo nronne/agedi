@@ -65,11 +65,14 @@ from typing import TYPE_CHECKING, List, Optional, Sequence
 
 import torch
 
-from agedi.data import AtomsGraph
+from agedi.data import MASK_MODALITIES, AtomsGraph
+
+from .guidance import call_with_elements
 
 if TYPE_CHECKING:
     from ase import Atoms
 
+    from agedi.diffusion.noisers import Noiser
     from agedi.models.score import ScoreModel
 
 
@@ -211,6 +214,8 @@ class NoveltyGuidanceConfig:
 def _mobile_node_weights(batch: AtomsGraph) -> Optional[torch.Tensor]:
     """Return per-node weights that exclude fixed (template) atoms.
 
+    Atoms that are still generated in at least one modality count as mobile.
+
     Parameters
     ----------
     batch : AtomsGraph
@@ -223,7 +228,7 @@ def _mobile_node_weights(batch: AtomsGraph) -> Optional[torch.Tensor]:
         ``1.0`` for mobile ones, or ``None`` when the batch carries no mask
         (in which case every atom is mobile).
     """
-    if "mask" not in batch._store:
+    if not any(batch.has_mask(key) for key in MASK_MODALITIES):
         return None
     return (~batch.mask).to(batch.pos.dtype)
 
@@ -377,6 +382,7 @@ def atom_features_from_structures(
     device: Optional[torch.device] = None,
     fully_connected: bool = False,
     normalize: bool = True,
+    noisers: Sequence["Noiser"] = (),
 ) -> List[torch.Tensor]:
     """Per-atom backbone features for a set of ASE structures, grouped by
     structure.
@@ -412,6 +418,9 @@ def atom_features_from_structures(
         ``False``.
     normalize : bool, optional
         Forwarded to :func:`atom_features`.  Defaults to ``True``.
+    noisers : sequence of Noiser, optional
+        The noisers of the diffusion model.  Required for a model with a
+        ``type_map``, whose score network takes indices instead of atomic numbers.
 
     Returns
     -------
@@ -440,7 +449,10 @@ def atom_features_from_structures(
             for graph in graphs:
                 graph.update_graph()
             batch = Batch.from_data_list(graphs).to(device)
-            per_atom = atom_features(batch, score_model, normalize=normalize)
+            per_atom = call_with_elements(
+                lambda b: atom_features(b, score_model, normalize=normalize),
+                batch, noisers, to="indices",
+            )
             idx = batch.batch
             for i in range(len(chunk)):
                 results.append(per_atom[idx == i])
@@ -520,6 +532,8 @@ class FeatureArchive:
         n_template: int = 0,
         device: Optional[torch.device] = None,
         fully_connected: bool = False,
+        template_mask: Optional[torch.Tensor] = None,
+        noisers: Sequence["Noiser"] = (),
     ) -> "FeatureArchive":
         """Build an archive by featurising a set of ASE structures.
 
@@ -555,6 +569,14 @@ class FeatureArchive:
             automatically).  Getting it wrong is silent: both sides still
             produce a feature vector, they are just off the manifold the
             backbone was trained on.  Defaults to ``False``.
+        template_mask : torch.Tensor, optional
+            Boolean tensor of length *n_template*, ``True`` for the template
+            atoms to exclude.  Needed when the positions or elements of some
+            template atoms are generated, since those count as mobile when
+            the samples are pooled.  Defaults to excluding the whole template.
+        noisers : sequence of Noiser, optional
+            The noisers of the diffusion model.  Required for a model with a
+            ``type_map``, whose score network takes indices instead of atomic numbers.
 
         Returns
         -------
@@ -575,8 +597,17 @@ class FeatureArchive:
         if len(structures) == 0:
             return cls(None)
 
-        if n_template > 0:
-            too_small = [len(a) for a in structures if len(a) <= n_template]
+        if template_mask is None:
+            template_mask = torch.ones(n_template, dtype=torch.bool)
+        elif template_mask.shape != (n_template,):
+            raise ValueError(
+                f"template_mask must have shape ({n_template},), "
+                f"got {tuple(template_mask.shape)}."
+            )
+
+        if template_mask.any():
+            n_min = n_template + int(template_mask.all())
+            too_small = [len(a) for a in structures if len(a) < n_min]
             if too_small:
                 raise ValueError(
                     f"n_template={n_template} leaves no mobile atoms for "
@@ -603,11 +634,16 @@ class FeatureArchive:
                         # from_atoms happened to initialise, so the exclusion
                         # holds regardless of how the graph was constructed.
                         mask = torch.zeros(graph.x.shape[0], dtype=torch.bool)
-                        mask[:n_template] = True
+                        mask[:n_template] = template_mask.to(mask.device)
                         graph.mask = mask
                     graph.update_graph()
                 batch = Batch.from_data_list(graphs).to(device)
-                chunks.append(structure_features(batch, score_model, pool=pool))
+                chunks.append(
+                    call_with_elements(
+                        lambda b: structure_features(b, score_model, pool=pool),
+                        batch, noisers, to="indices",
+                    )
+                )
 
         return cls(torch.cat(chunks, dim=0))
 
@@ -937,6 +973,8 @@ def novelty_guidance_step(
     config: NoveltyGuidanceConfig,
     dt: float = 1.0,
     calibrator: Optional[NoveltyCalibrator] = None,
+    noisers: Sequence["Noiser"] = (),
+    last: bool = False,
 ) -> AtomsGraph:
     """Apply one feature-space repulsion step.
 
@@ -991,6 +1029,11 @@ def novelty_guidance_step(
         Required when ``config.guidance`` is ``None``: supplies the scale,
         measuring it once at the peak of the time window.  Ignored when
         ``config.guidance`` is a number.
+    noisers : sequence of Noiser, optional
+        The noisers of the diffusion model, needed if *last* is set.
+    last : bool, optional
+        Whether the last reverse step was taken, after which *batch* has atomic numbers
+        instead of the indices of the ``type_map``.
 
     Returns
     -------
@@ -1035,8 +1078,9 @@ def novelty_guidance_step(
 
     with torch.enable_grad():
         pos = batch.pos.detach().clone().requires_grad_(True)
-        features = structure_features(
-            batch, score_model, positions=pos, pool=config.pool
+        features = call_with_elements(
+            lambda b: structure_features(b, score_model, positions=pos, pool=config.pool),
+            batch, noisers if last else (), to="indices",
         )
 
         inv = -1.0 / (2.0 * config.sigma**2)
@@ -1103,8 +1147,8 @@ def novelty_guidance_step(
         # it shapes its mobile neighbours' representations through message
         # passing — and leaving it in would inflate the per-structure maximum
         # and shrink the step of the atoms that actually move.
-        mobile = _mobile_node_weights(batch)
-        if mobile is not None:
+        if batch.has_mask("pos"):
+            mobile = (~batch.get_mask("pos")).to(step.dtype)
             step = step * mobile.unsqueeze(-1)
 
         # Cap the step with one factor per structure, so the direction of the

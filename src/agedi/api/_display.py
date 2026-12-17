@@ -86,6 +86,9 @@ def _check_head_dimensions(diffusion_cfg: dict) -> list:
         # Skip the check to avoid false-positive dimension mismatch warnings.
         return warnings
     cond_dim = sum(cond_output_dims)  # type: ignore[arg-type]
+    if representation.get("conditioning_dim"):
+        # The backbone takes the conditioning at its input; heads do not see it.
+        cond_dim = 0
     expected_dim = feature_size + cond_dim
 
     heads = score_model.get("heads", [])

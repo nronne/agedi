@@ -99,6 +99,45 @@ class ScoreModel(LightningModule):
             return self.forward_sample(batch)
         return self.forward_train(batch)
 
+    @property
+    def conditions_input(self) -> bool:
+        """Whether the backbone takes the conditioning at its input.
+
+        Backbones built with a positive ``conditioning_dim`` do.  For all others the
+        conditioning is appended to the scalar features of the representation, so
+        that only the heads see it.
+        """
+        return getattr(self.representation, "conditioning_dim", 0) > 0
+
+    def _encode_conditioned(self, batch: Batch, empty: bool):
+        """Run a backbone that takes the conditioning at its input.
+
+        Parameters
+        ----------
+        batch: Batch
+            The input batch, to which the representation is added.
+        empty: bool
+            Passed to the conditionings.
+
+        Returns
+        -------
+        Any
+            The translated batch with the representation, as read by the heads.
+        """
+        # Conditionings append to the representation; start from an empty one to
+        # get the conditioning alone.
+        pos = batch.pos
+        batch.representation = Representation(scalar=pos.new_zeros(pos.shape[0], 0, 1))
+        for conditioning in self.conditionings:
+            batch = conditioning(batch, empty=empty)
+        condition = batch.representation.scalar.squeeze(-1)
+
+        translated_batch = self.translator.translate_input(batch)
+        translated_batch = self.translator.add_conditioning(translated_batch, condition)
+        rep = self.representation(translated_batch)
+        batch = self.translator.add_representation(batch, rep)
+        return self.translator.translate_with_representation(batch)
+
     def forward_train(self, batch: Batch) -> Batch:
         """Training-mode forward pass.
 
@@ -116,13 +155,16 @@ class ScoreModel(LightningModule):
         Batch
             Batch with score tensors attached.
         """
-        translated_batch = self.translator.translate_input(batch)
-        rep = self.representation(translated_batch)
-        batch = self.translator.add_representation(batch, rep)
+        if self.conditions_input:
+            translated_batch = self._encode_conditioned(batch, empty=False)
+        else:
+            translated_batch = self.translator.translate_input(batch)
+            rep = self.representation(translated_batch)
+            batch = self.translator.add_representation(batch, rep)
 
-        for conditioning in self.conditionings:
-            batch = conditioning(batch, empty=False)
-        translated_batch = self.translator.translate_with_representation(batch)
+            for conditioning in self.conditionings:
+                batch = conditioning(batch, empty=False)
+            translated_batch = self.translator.translate_with_representation(batch)
 
         scores = {}
         for head in self.heads:
@@ -148,21 +190,28 @@ class ScoreModel(LightningModule):
         Batch
             Batch with score tensors attached.
         """
-        translated_batch = self.translator.translate_input(batch)
-        rep = self.representation(translated_batch)
-        batch = self.translator.add_representation(batch, rep)
-
-        if self.guidance:
-            batch_cond = batch.clone()
-
-        for conditioning in self.conditionings:
-            batch = conditioning(batch, empty=True)
+        if self.conditions_input:
             if self.guidance:
-                batch_cond = conditioning(batch_cond, empty=False)
+                translated_batch_cond = self._encode_conditioned(
+                    batch.clone(), empty=False
+                )
+            translated_batch = self._encode_conditioned(batch, empty=True)
+        else:
+            translated_batch = self.translator.translate_input(batch)
+            rep = self.representation(translated_batch)
+            batch = self.translator.add_representation(batch, rep)
 
-        translated_batch = self.translator.translate_with_representation(batch)
-        if self.guidance:
-            translated_batch_cond = self.translator.translate_with_representation(batch_cond)
+            if self.guidance:
+                batch_cond = batch.clone()
+
+            for conditioning in self.conditionings:
+                batch = conditioning(batch, empty=True)
+                if self.guidance:
+                    batch_cond = conditioning(batch_cond, empty=False)
+
+            translated_batch = self.translator.translate_with_representation(batch)
+            if self.guidance:
+                translated_batch_cond = self.translator.translate_with_representation(batch_cond)
 
         scores = {}
         for head in self.heads:

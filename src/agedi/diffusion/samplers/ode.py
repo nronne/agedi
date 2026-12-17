@@ -42,11 +42,10 @@ class ProbabilityFlowODESampler(Sampler):
     For noisers with a ``.sde`` attribute (continuous SDE-based noisers, such
     as positions), the ODE update is applied directly using the SDE's
     ``drift`` and ``diffusion`` methods.  For other noisers (e.g. discrete
-    types), this sampler falls back to a deterministic EM step
-    (``noiser.denoise(batch, dt, last=True)``).
+    types), this sampler falls back to the Euler-Maruyama step, which samples.
 
-    Unlike :class:`EulerMaruyamaSampler`, this sampler is fully deterministic:
-    repeated calls with identical inputs produce identical outputs.
+    Unlike :class:`EulerMaruyamaSampler`, this sampler is deterministic for the
+    SDE-based noisers: repeated calls with identical inputs produce identical outputs.
 
     Parameters
     ----------
@@ -73,18 +72,17 @@ class ProbabilityFlowODESampler(Sampler):
 
         1. Evaluate score model.
         2. For each SDE-based noiser: apply the ODE update (half diffusion, no noise).
-        3. For other noisers: apply a deterministic EM step.
+        3. For other noisers: apply an EM step.
         4. Wrap positions and rebuild the neighbour list.
 
-        The ``last`` parameter is accepted for API compatibility but has no
-        effect — this sampler is always deterministic.
+        ``last`` only affects the noisers of step 3; the ODE update has no noise.
         """
         batch = self.score_fn(batch)
         for noiser in self.noisers[::-1]:
             if hasattr(noiser, "sde"):
                 batch = self._ode_step(batch, noiser, dt)
             else:
-                batch = noiser.denoise(batch, dt, last=True)
+                batch = noiser.denoise(batch, dt, last=last)
         batch.wrap_positions()
         self._check_finite(batch, "probability-flow ODE step")
         batch.update_graph()
@@ -122,6 +120,9 @@ class ProbabilityFlowODESampler(Sampler):
         AtomsGraph
             Batch with the updated attribute.
         """
+        if hasattr(noiser, "probability_flow_step"):
+            return noiser.probability_flow_step(batch, dt)
+
         r = batch[noiser.key]
         r_score = batch[noiser.key + "_score"]
 
@@ -146,7 +147,7 @@ class ProbabilityFlowODESampler(Sampler):
         # Replicate confinement clamping from PositionsNoiser._denoise.
         if batch.confinement is not None and noiser.key == "pos":
             confinement = batch.confinement[batch.batch]  # (n_atoms, 2)
-            mobile = ~batch.mask
+            mobile = ~batch.get_mask("pos")
             clamped_z = torch.clamp(
                 new_r[:, 2],
                 min=confinement[:, 0],
@@ -175,7 +176,7 @@ class HeunODESampler(Sampler):
     deterministic.  It uses two score evaluations per step vs one for the
     first-order ODE sampler, but achieves better quality at lower step counts.
 
-    For noisers without ``.sde`` (discrete types), a single deterministic EM
+    For noisers without ``.sde`` (discrete types), a single EM
     step is applied using the first score evaluation.
 
     Parameters
@@ -201,14 +202,13 @@ class HeunODESampler(Sampler):
     ) -> "AtomsGraph":
         """Second-order Heun ODE step.
 
-        The ``last`` parameter is accepted for API compatibility but has no
-        effect — this sampler is always deterministic.
+        ``last`` only affects noisers without ``.sde``; the ODE update has no noise.
         """
         sde_noisers = [n for n in self.noisers if hasattr(n, "sde")]
         other_noisers = [n for n in self.noisers if not hasattr(n, "sde")]
 
         # Save original SDE states and time.
-        original_states = {n.key: batch[n.key].clone() for n in sde_noisers}
+        original_states = {n.key: getattr(batch, n.key).clone() for n in sde_noisers}
         t_current = batch.time.clone()
 
         # --- Step 1: First score call at (x_t, t) ---
@@ -248,21 +248,20 @@ class HeunODESampler(Sampler):
         # Restore scores for non-SDE noisers to the first evaluation.
         for key, val in s1_other.items():
             batch[key] = val
-        # Restore original SDE states (pos setter clears graph).
-        for n in sde_noisers:
-            if n.key == "pos":
-                batch.pos = original_states["pos"]
-            else:
-                batch[n.key] = original_states[n.key]
+        # Restore original SDE states through the setters, so that positions,
+        # fractional coordinates and cell stay consistent.  The cell goes
+        # first: setting it moves the atoms.
+        for n in sorted(sde_noisers, key=lambda n: n.key != "cell"):
+            setattr(batch, n.key, original_states[n.key])
         batch.add_batch_attr("time", t_current, type="node")
 
         # --- Step 6: ODE corrector with averaged scores ---
         for noiser in reversed(sde_noisers):
             batch = ProbabilityFlowODESampler._ode_step(batch, noiser, dt)
 
-        # --- Step 7: Deterministic EM step for non-SDE noisers ---
+        # --- Step 7: EM step for non-SDE noisers ---
         for noiser in reversed(other_noisers):
-            batch = noiser.denoise(batch, dt, last=True)
+            batch = noiser.denoise(batch, dt, last=last)
 
         batch.wrap_positions()
         self._check_finite(batch, "Heun ODE corrector step")

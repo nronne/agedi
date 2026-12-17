@@ -4,6 +4,7 @@ import torch
 from schnetpack.properties import R, Z, cell, energy, forces, idx_i, idx_j, idx_m, n_atoms, offsets, pbc
 
 from agedi.data import Representation
+from agedi.models.graph_translator import CONDITIONING
 from agedi.models.translator import Translator
 
 
@@ -66,6 +67,8 @@ class SchNetPackTranslator(Translator):
                 if hasattr(cf, "cutoff") and cf.cutoff.numel() > 0:
                     cf_hparams["cutoff"] = float(cf.cutoff[0])
                 hparams["cutoff_fn"] = cf_hparams
+            if getattr(representation, "conditioning_dim", 0):
+                hparams["conditioning_dim"] = representation.conditioning_dim
             return hparams
 
         raise NotImplementedError(
@@ -143,6 +146,13 @@ class SchNetPackTranslator(Translator):
         """
         translated[R] = pos
         return translated
+
+    def add_conditioning(
+        self, translated_batch: Dict[str, torch.Tensor], conditioning: torch.Tensor
+    ) -> Dict[str, torch.Tensor]:
+        """Add a conditioning ``(n_nodes, dim)`` for the representation to read."""
+        translated_batch[CONDITIONING] = conditioning
+        return translated_batch
 
     def _translate_representation(
         self, representation: Representation, translated_batch: Dict[str, torch.Tensor]
