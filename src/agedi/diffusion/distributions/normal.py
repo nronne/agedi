@@ -111,6 +111,9 @@ class Normal(Distribution):
         torch.Tensor
             Sampled tensor
         """
+        if isinstance(mu, torch.Tensor) and isinstance(sigma, torch.Tensor):
+            # MPS does not broadcast the mean and standard deviation by itself.
+            mu, sigma = torch.broadcast_tensors(mu, sigma)
         return torch.normal(mu, sigma)
 
 

@@ -1012,6 +1012,18 @@ class AtomsGraph(Data):
 
         """
 
+        if positions.device.type == "mps":
+            # Neither neighbour list runs on Apple GPUs.
+            edges = AtomsGraph.make_graph(
+                positions.cpu(),
+                cell.cpu(),
+                cutoff,
+                pbc.cpu(),
+                dtype=dtype,
+                batch_idx=None if batch_idx is None else batch_idx.cpu(),
+            )
+            return edges[0].to(positions.device), edges[1].to(positions.device)
+
         with torch.no_grad():
             _pbc = pbc.view(-1, 3) if batch_idx is not None else pbc.view(3)
             _any_pbc = bool(_pbc.any())

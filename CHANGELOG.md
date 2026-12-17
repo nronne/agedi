@@ -89,6 +89,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as properties for ``l = 0`` and ``l = 1``.
 
 ### Fixed
+- **Training `Types` on a GPU** crashed when the model had a `type_map`, as every
+  model from `agedi train` has, because the lookup tables of the noiser stayed on the
+  CPU.
+- **Apple GPUs (`mps`)**: the neighbour list is built on the CPU, as neither of its
+  backends supports them, and position noise no longer fails on the shape of its
+  standard deviation.
 - Frozen atoms are now at diffusion time zero during sampling, as they already
   were in training, instead of at the current sampling time. Samples from the
   built-in PaiNN model are unchanged, since it adds the time after message

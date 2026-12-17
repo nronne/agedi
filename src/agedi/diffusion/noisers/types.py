@@ -218,7 +218,16 @@ class Types(Noiser):
                 f"Atomic numbers {unknown} are not in the type_map "
                 f"{self._type_map} this model was trained with."
             )
-        return self._atomic_to_compact.to(numbers.device)[numbers]
+        return self._lookup(self._atomic_to_compact, numbers)
+
+    @staticmethod
+    def _lookup(table: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+        """Index *table* on the device of *index*.
+
+        The model keeps its noisers in a plain list, so moving it to a GPU leaves
+        their tensors behind.
+        """
+        return table.to(index.device)[index]
 
     def _noise(self, batch: AtomsGraph) -> AtomsGraph:
         """Noises the attribute of the atomistic structure.
@@ -238,7 +247,7 @@ class Types(Noiser):
         """
         if self._type_map is not None:
             # Remap atomic numbers → compact indices before noising.
-            batch[self.key] = self._atomic_to_compact[batch[self.key]]
+            batch[self.key] = self._lookup(self._atomic_to_compact, batch[self.key])
 
         time = batch.time
         sigma = self.noise_schedule.total_noise(time)
@@ -281,9 +290,10 @@ class Types(Noiser):
         score = batch[self.key + "_score"].exp()
         if self.sampling_mask is not None:
             norm = score[:,1:].sum(dim=-1, keepdim=True)
-            score = score * self.sampling_mask
+            sampling_mask = self.sampling_mask.to(score.device)
+            score = score * sampling_mask
             # get the same norm as the original score
-            score[:, 1:] *= (self.sampling_mask[1:] / norm)
+            score[:, 1:] *= (sampling_mask[1:] / norm)
 
 
 
@@ -319,7 +329,7 @@ class Types(Noiser):
         types = batch[self.key]
         probs = torch.softmax(batch[self.key + "_score"][:, 1:], dim=-1)
         if self.sampling_mask is not None:
-            probs = probs * self.sampling_mask[1:]
+            probs = probs * self.sampling_mask[1:].to(probs.device)
             probs = probs / probs.sum(dim=-1, keepdim=True)
 
         if last:
@@ -347,7 +357,7 @@ class Types(Noiser):
         if last and self._type_map is not None:
             # Convert compact indices back to atomic numbers so that
             # batch.to_atoms() produces valid ASE Atoms objects.
-            batch[self.key] = self._type_map_tensor[new_types]
+            batch[self.key] = self._lookup(self._type_map_tensor, new_types)
 
         return batch
 
@@ -578,7 +588,7 @@ class Types(Noiser):
         See :meth:`~agedi.diffusion.noisers.Noiser.forward_marginal`.
         """
         if self._type_map is not None:
-            ref = self._atomic_to_compact[ref]
+            ref = self._lookup(self._atomic_to_compact, ref)
         sigma = self.noise_schedule.total_noise(batch.time).reshape(-1)
         return self.sample_transition(ref, sigma)
 
