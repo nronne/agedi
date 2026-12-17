@@ -197,6 +197,7 @@ def sample(
             n_template=0 if template is None else int(template.x.shape[0]),
             template_mask=_template_mask,
             fully_connected=getattr(diffusion, "fully_connected", False),
+            noisers=diffusion.noisers,
         )
 
     n_atoms_label = n_atoms

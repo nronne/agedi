@@ -9,6 +9,13 @@ from torch_geometric.data import Batch
 from agedi import ForcefieldGuidanceConfig
 from agedi.api import create_diffusion, inpaint, sample
 from agedi.data import AtomsGraph
+from agedi.diffusion.guidance import call_with_elements
+from agedi.diffusion.novelty import (
+    FeatureArchive,
+    NoveltyGuidanceConfig,
+    atom_features_from_structures,
+    structure_features,
+)
 
 CELL = 6 * np.eye(3)
 STEPS = 6
@@ -139,3 +146,66 @@ def test_reverse_step_passes_atomic_numbers(diffusion):
         out = diffusion.reverse_step(batch, torch.tensor(0.1), 1.0, last=last)
         assert seen[-1].tolist() == [11, 17, 17, 11]
         assert out.x.tolist() == ([11, 17, 17, 11] if last else [1, 2, 2, 1])
+
+
+def salt(numbers=(11, 17, 17, 11)):
+    return Atoms(numbers, positions=2 * np.eye(4, 3) + 0.5, cell=CELL, pbc=True)
+
+
+@pytest.mark.parametrize("print_timings", [False, True])
+@pytest.mark.parametrize("sampler", ["em", "pc", "ancestral"])
+def test_novelty_guidance_sees_indices(diffusion, sampler, print_timings):
+    seen, translate = [], diffusion.score_model.translator.translate_input
+
+    def spy(batch, *args, **kwargs):
+        seen.append(batch.x.clone())
+        return translate(batch, *args, **kwargs)
+
+    diffusion.score_model.translator.translate_input = spy
+    out = sample(
+        diffusion, n_atoms=4, cell=CELL.tolist(), pbc=[True] * 3,
+        novelty_guidance=NoveltyGuidanceConfig(guidance=1.0, sigma=0.5),
+        novelty_reference=[salt()], print_timings=print_timings, **options(sampler, {}),
+    )
+    assert seen[0].tolist() == [1, 2, 2, 1]  # the reference
+    assert max(int(x.max()) for x in seen) <= 2
+    final = torch.tensor(np.concatenate([atoms.numbers for atoms in out]))
+    assert set(final.tolist()) <= {11, 17}
+    assert torch.equal(torch.tensor([0, 11, 17])[seen[-1]], final)
+
+
+def test_reference_features_match_those_during_sampling(diffusion):
+    batch = Batch.from_data_list([AtomsGraph.from_atoms(salt(), 4.0)])
+    batch.x = torch.tensor([1, 2, 2, 1])
+    batch.update_graph()
+    with torch.no_grad():
+        expected = structure_features(batch, diffusion.score_model)
+    args = (diffusion.score_model, [salt()])
+    archive = FeatureArchive.from_structures(*args, cutoff=4.0, noisers=diffusion.noisers)
+    torch.testing.assert_close(archive.features, expected)
+    (atoms,) = atom_features_from_structures(
+        *args, cutoff=4.0, noisers=diffusion.noisers, normalize=False
+    )
+    mean = atoms.mean(0, keepdim=True)
+    torch.testing.assert_close(mean / mean.norm(), expected)
+
+
+def test_unknown_reference_elements_are_refused(diffusion):
+    with pytest.raises(ValueError, match="29"):
+        FeatureArchive.from_structures(
+            diffusion.score_model, [salt((11, 17, 29, 11))], noisers=diffusion.noisers
+        )
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_call_with_elements_restores_them(diffusion, copy):
+    batch = AtomsGraph.from_atoms(salt(), 4.0)
+    seen = []
+
+    def fn(graph):
+        seen.append(graph.x.tolist())
+        return graph.clone() if copy else graph
+
+    out = call_with_elements(fn, batch, diffusion.noisers, to="indices")
+    assert seen == [[1, 2, 2, 1]]
+    assert out.x.tolist() == batch.x.tolist() == [11, 17, 17, 11]

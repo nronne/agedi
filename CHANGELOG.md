@@ -89,6 +89,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as properties for ``l = 0`` and ``l = 1``.
 
 ### Fixed
+- **Novelty guidance with a `type_map`** computed the features of the reference
+  structures, and of the samples after the last step, from atomic numbers instead of the
+  indices the score network is trained on.  Pass `noisers=diffusion.noisers` when
+  calling `FeatureArchive.from_structures` or `atom_features_from_structures` yourself.
+  Reference structures with elements the model does not know now raise an error.
 - **Force-field guidance and `ffpc` with a `type_map`** passed the indices of the
   `type_map` to the force field, which is trained on atomic numbers: for a model of Na
   and Cl it saw H and He.  Only the last step was right.

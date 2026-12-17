@@ -4,6 +4,7 @@ This module provides:
 - :class:`ForcefieldGuidanceConfig` – configuration dataclass.
 - :class:`LBFGSStepSizer` – per-graph L-BFGS step-size adapter.
 - :class:`BatchedLBFGSStepSizer` – batched wrapper around :class:`LBFGSStepSizer`.
+- :func:`call_with_elements` – call a function on atomic numbers or model indices.
 - :func:`predict_forces` – force-field call on a structure that is being generated.
 - :func:`force_field_guidance_step` – one guidance step (module-level).
 - :func:`post_diffusion_relaxation_step` – post-diffusion relaxation (module-level).
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections import deque
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple, TypeVar
 
 import torch
 
@@ -22,6 +23,8 @@ from agedi.data import AtomsGraph
 
 if TYPE_CHECKING:
     from agedi.diffusion.noisers import Noiser
+
+T = TypeVar("T")
 
 
 def minimum_image(
@@ -453,6 +456,40 @@ def reassert_known_positions(batch: AtomsGraph, pre_wrap_pos: torch.Tensor) -> N
     batch.pos = torch.where(select, pre_wrap_pos, batch.pos)
 
 
+def call_with_elements(
+    fn: Callable[[AtomsGraph], T], batch: AtomsGraph, noisers: Sequence["Noiser"], to: str
+) -> T:
+    """Call *fn* on *batch* with its elements converted, and convert them back.
+
+    Models with a ``type_map`` diffuse over indices into it, which the score network
+    expects, while the force field and finished structures have atomic numbers.
+
+    Parameters
+    ----------
+    fn : callable
+        The function to call.  If it returns a graph, that gets the original elements.
+    batch : AtomsGraph
+        The structures.
+    noisers : sequence of Noiser
+        The noisers of the diffusion model; those without elements do nothing.
+    to : str
+        ``"indices"`` or ``"atomic_numbers"``.
+    """
+    method = {"indices": "encode_types", "atomic_numbers": "decode_types"}[to]
+    original = {n.key: batch[n.key] for n in noisers if hasattr(n, method)}
+    converted = {
+        n.key: getattr(n, method)(batch[n.key]) for n in noisers if n.key in original
+    }
+    for key, value in converted.items():
+        batch[key] = value
+    result = fn(batch)
+    for graph in (batch, result):
+        if isinstance(graph, AtomsGraph):
+            for key, value in original.items():
+                graph[key] = value
+    return result
+
+
 def predict_forces(
     batch: AtomsGraph,
     regressor_model: Callable[[AtomsGraph], AtomsGraph],
@@ -481,16 +518,9 @@ def predict_forces(
     AtomsGraph
         The batch with the predictions and its original elements.
     """
-    encoded = {}
-    if not last:
-        for noiser in noisers:
-            if hasattr(noiser, "decode_types"):
-                encoded[noiser.key] = batch[noiser.key]
-                batch[noiser.key] = noiser.decode_types(batch[noiser.key])
-    batch = regressor_model(batch)
-    for key, value in encoded.items():
-        batch[key] = value
-    return batch
+    if last:
+        return regressor_model(batch)
+    return call_with_elements(regressor_model, batch, noisers, to="atomic_numbers")
 
 
 def force_field_guidance_step(

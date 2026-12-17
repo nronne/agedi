@@ -1207,6 +1207,8 @@ class Diffusion:
                             novelty_guidance,
                             dt,
                             novelty_calibrator,
+                            noisers=self.noisers,
+                            last=last_step,
                         )
                         timings.novelty_guidance_calls += 1
                     else:
@@ -1217,6 +1219,8 @@ class Diffusion:
                             novelty_guidance,
                             dt,
                             novelty_calibrator,
+                            noisers=self.noisers,
+                            last=last_step,
                         )
                     _SamplerCls._check_finite(batch, "novelty guidance")
                     batch.wrap_positions()

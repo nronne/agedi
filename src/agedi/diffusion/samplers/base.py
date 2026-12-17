@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Callable, ClassVar, Dict, List
 
 import torch
 
+from agedi.diffusion.guidance import call_with_elements
+
 if TYPE_CHECKING:
     from agedi.data import AtomsGraph
     from agedi.diffusion.noisers import Noiser
@@ -91,14 +93,8 @@ class Sampler(abc.ABC):
         noisers = self.noisers[::-1]
         if not last:
             return self.score_fn(batch), noisers
-        settled = [n for n in noisers if hasattr(n, "encode_types")]
-        values = {n.key: batch[n.key] for n in settled}
-        for noiser in settled:
-            batch[noiser.key] = noiser.encode_types(batch[noiser.key])
-        batch = self.score_fn(batch)
-        for key, value in values.items():
-            batch[key] = value
-        return batch, [n for n in noisers if n not in settled]
+        batch = call_with_elements(self.score_fn, batch, noisers, to="indices")
+        return batch, [n for n in noisers if not hasattr(n, "encode_types")]
 
     def _reset_pending(self) -> None:
         """Clear frame-capture state.  Call at the top of every :meth:`step`."""
