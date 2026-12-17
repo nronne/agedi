@@ -54,6 +54,20 @@ def test_sampling_and_inpainting(device, sampler):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("sampler", ["em", "ancestral"])
+def test_saved_trajectory_has_atomic_numbers(device, sampler):
+    diffusion = create_diffusion(
+        noisers=("CellPositions", "Types"), type_map=[0, 11, 17],
+        feature_size=8, n_blocks=1, device=device,
+    )
+    trajectories = diffusion.sample(
+        2, n_atoms=4, cell=CELL, steps=3, sampler=sampler, save_trajectory=True
+    )
+    for frame in (f for t in trajectories for f in t):
+        assert set(frame.x.tolist()) <= {0, 11, 17}
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("last", [False, True])
 @pytest.mark.parametrize("step", ["denoise", "ancestral_step"])
 def test_sampling_mask(device, last, step):

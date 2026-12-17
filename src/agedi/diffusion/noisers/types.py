@@ -307,8 +307,7 @@ class Types(Noiser):
 
     def decode_frame(self, graph: AtomsGraph) -> None:
         """Convert compact indices to atomic numbers; undecided atoms stay 0."""
-        if self._type_map is not None:
-            graph[self.key] = self._type_map_tensor[graph[self.key]]
+        graph[self.key] = self.decode_types(graph[self.key])
 
     def _denoise(self, batch: AtomsGraph, delta_t: float, last: bool) -> AtomsGraph:
         """Denoises the attribute of the atomistic structure.
