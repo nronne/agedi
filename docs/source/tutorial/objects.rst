@@ -37,6 +37,10 @@ Choose the position noiser that fits your system:
      - UniformCellConfined
      - TruncatedNormal
      - Surface overlayer/adsorbate
+   * - :class:`~agedi.diffusion.noisers.FractionalPositions`
+     - Uniform on the unit torus
+     - Wrapped normal
+     - Crystals, with :class:`~agedi.diffusion.noisers.Cell` to generate the cell
 
 Building the score model
 -------------------------
@@ -124,6 +128,81 @@ Combining position and type diffusion:
    from agedi.diffusion.noisers import CellPositions, Types
 
    noisers = [CellPositions(), Types()]
+
+Generating the cell as well:
+
+.. code-block:: python
+
+   from agedi.diffusion.noisers import Cell, FractionalPositions, Types
+
+   noisers = [
+       FractionalPositions(),
+       Cell(dof="full", extent_per_atom=15.0),   # mean volume per atom in Å^3
+       Types(),
+   ]
+
+Each needs its own score head, ``FractionalPositionsScore``, ``CellScore`` and ``TypesScore``,
+which every backbone package has.  With PaiNN, use
+:class:`~agedi.models.schnetpack.NormalizedPaiNN` as the representation, since training on
+the dense cells that the diffusion visits diverges without normalisation.
+
+Other backbones
+~~~~~~~~~~~~~~~
+
+The packages ``agedi.models.gemnet``, ``cspnet``, ``mace`` and ``uma`` have the same parts as
+``agedi.models.schnetpack``.  GemNet and CSPNet take the conditioning in the representation,
+so their heads get only its features:
+
+.. code-block:: python
+
+   from agedi.models import ScoreModel
+   from agedi.models.conditionings import SinusoidalTimeConditioning
+   from agedi.models.gemnet import GemNet, GemNetTranslator, PositionsScore
+
+   time = SinusoidalTimeConditioning(128)
+   score_model = ScoreModel(
+       translator=GemNetTranslator(),
+       representation=GemNet(
+           n_atom_basis=64,
+           n_interactions=4,
+           cutoff=6.0,
+           n_rbf=30,
+           conditioning_dim=time.output_dim,
+       ),
+       conditionings=[time],
+       heads=[PositionsScore(64)],
+   )
+
+Custom noisers
+~~~~~~~~~~~~~~
+
+Derive from :class:`~agedi.diffusion.noisers.Noiser`, and register the class to use it by
+name.  Besides the abstract methods, these members tell the samplers and guidance how to
+treat it.  Override them where the default does not fit:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Member
+     - Meaning
+   * - ``modality``
+     - The part of the structure that is generated, ``"pos"``, ``"x"`` or ``"cell"``.  The
+       key by default
+   * - ``acts_on_cell``
+     - Whether the noiser handles the unit cell
+   * - ``requires_fixed_cell``
+     - Whether its values lose their meaning when the cell changes, as Cartesian positions
+       do
+   * - ``accepts_cell``
+     - Whether a cell given by the user has any use in sampling
+   * - ``encodes_state``, ``encode_state()``, ``decode_state()``
+     - Whether the diffused values differ from those of finished structures, and the
+       conversion between them
+   * - ``ancestral_step()``
+     - Implements the sampler ``"ancestral"``
+   * - ``langevin_correction()``
+     - Implements the Langevin corrector of that sampler
 
 Building the Agedi module
 --------------------------
@@ -243,6 +322,8 @@ Use a standard Lightning ``Trainer`` to drive the fit loop:
    panel and run-configuration table automatically — the same output shown by ``agedi train``.
    In the object-based workflow you can inspect the full architecture via
    ``diffusion.get_hparams()``.
+
+Sampling
 --------
 
 After training, load the checkpoint and call

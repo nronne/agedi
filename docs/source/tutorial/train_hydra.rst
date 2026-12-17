@@ -40,6 +40,9 @@ default so you only need to set the values that differ from those defaults.
    # loss.  Useful for non-equilibrium structures (e.g. from MD or NEB).
    regressor_data_path: null        # Optional – ASE-readable file
 
+   # Run directory or .ckpt file to continue training from.  null = start from scratch.
+   checkpoint: null
+
    # ---------------------------------------------------------------------------
    # Score-model architecture
    # ---------------------------------------------------------------------------
@@ -48,6 +51,17 @@ default so you only need to set the values that differ from those defaults.
    feature_size: 64      # Embedding / feature dimension
    n_blocks: 4           # Number of interaction blocks
    n_rbf: 30             # Number of radial basis functions
+
+   # Where the diffusion time and property conditioning enter the network:
+   #   heads    : appended to the finished atom features
+   #   backbone : mixed into the atom embeddings, before message passing
+   # null = the default of the model (backbone for GemNet and CSPNet, else heads)
+   conditioning_input: null
+
+   # Encoding of the diffusion time: simple (one sine and cosine) | sinusoidal
+   time_encoding: simple
+   time_dim: 128         # Size of the sinusoidal encoding
+   time_scale: 1000.0    # Factor on the time in the sinusoidal encoding (MatterGen: 1)
 
    # ---------------------------------------------------------------------------
    # Diffusion / noiser configuration
@@ -174,6 +188,12 @@ The ``noisers`` list controls what is diffused. Choose based on your system:
      - UniformCellConfined
      - TruncatedNormal
      - Surface overlayer/adsorbate
+   * - ``FractionalPositions``
+     - Uniform on the unit torus
+     - Wrapped normal
+     - Crystals, with ``Cell`` to generate the cell
+
+``Cell`` generates the unit cell and ``Types`` the elements.  See :doc:`../variable_cell`.
 
 You can combine position and type noisers, e.g.:
 
@@ -182,6 +202,24 @@ You can combine position and type noisers, e.g.:
    noisers:
      - CellPositions
      - Types
+
+Example: crystals with their cell
+---------------------------------
+
+.. code-block:: yaml
+
+   data_path: crystals.traj
+
+   model: GemNet
+   feature_size: 128
+
+   noisers:
+     - FractionalPositions
+     - Cell
+     - Types
+   cell_dof: full   # inplane for 2D materials
+
+   max_time: 24     # hours
 
 Example: surface system with Z-confinement
 ------------------------------------------

@@ -1,7 +1,7 @@
 # AGeDi training configuration template
-# Pass this file to `agedi train-hydra` or `agedi.train_from_config()`.
+# Pass this file to `agedi train` or `agedi.train_from_config()`.
 # Individual keys can be overridden from the command line as KEY=VALUE pairs:
-#   agedi train-hydra conf/train.yaml feature_size=128 epochs=200
+#   agedi train conf/train.yaml feature_size=128 epochs=200
 
 # ---------------------------------------------------------------------------
 # Data
@@ -35,6 +35,17 @@ cutoff: 6.0           # Neighbour-list cutoff in Å
 feature_size: 64      # Embedding / feature dimension
 n_blocks: 4           # Number of interaction blocks
 n_rbf: 30             # Number of radial basis functions
+
+# Where the diffusion time and property conditioning enter the network:
+#   heads    : appended to the finished atom features
+#   backbone : mixed into the atom embeddings, before message passing
+# null = the default of the model (backbone for GemNet and CSPNet, else heads)
+conditioning_input: null
+
+# Encoding of the diffusion time: simple (one sine and cosine) | sinusoidal
+time_encoding: simple
+time_dim: 128         # Size of the sinusoidal encoding
+time_scale: 1000.0    # Factor on the time in the sinusoidal encoding (MatterGen: 1)
 
 # ---------------------------------------------------------------------------
 # Diffusion / noiser configuration

@@ -11,6 +11,23 @@ where it differs.
    agedi train --noisers FractionalPositions,Cell,Types crystals.traj
    agedi sample logs/... -n 100 -a train
 
+The same in Python:
+
+.. code-block:: python
+
+   from ase.io import read
+   from agedi import sample, train_from_atoms
+
+   diffusion, dataset, trainer = train_from_atoms(
+       read("crystals.traj", ":"),
+       noisers=("FractionalPositions", "Cell", "Types"),
+       cell_dof="full",
+   )
+   structures = sample(diffusion, n_samples=100, n_atoms="train")
+
+Leave out ``Types`` to predict the structure of a given composition, and pass
+``formula`` when sampling.
+
 ``Cell`` is combined with ``FractionalPositions``, not with a Cartesian
 positions noiser, because changing the cell moves atoms that are described by
 Cartesian coordinates.  All structures need ``pbc=True`` in all directions.
@@ -75,7 +92,30 @@ balance, because the losses they multiply are defined differently.  MatterGen
 averages over the 3 coordinates and the 9 cell entries, where AGeDi sums, and
 its element loss is about 20 times smaller than AGeDi's.  Weights of 0.3, 1 and
 0.05 approximately reproduce MatterGen's balance; set them with
-``loss_scaling`` on each noiser.
+``loss_scaling`` on each noiser.  This takes noiser objects, which ``train_from_atoms`` does
+not accept.  Build the model with ``create_diffusion`` instead, and give the mean volume per
+atom and the elements yourself:
+
+.. code-block:: python
+
+   import numpy as np
+   from agedi import create_dataset, create_diffusion, create_trainer, train
+   from agedi.diffusion.noisers import Cell, FractionalPositions, Types
+
+   volume = np.mean([atoms.get_volume() / len(atoms) for atoms in data])
+   elements = sorted({int(z) for atoms in data for z in atoms.numbers})
+
+   diffusion = create_diffusion(
+       noisers=(
+           FractionalPositions(loss_scaling=0.3),
+           Cell(extent_per_atom=volume, loss_scaling=1.0),
+           Types(type_map=[0, *elements], loss_scaling=0.05),
+       ),
+   )
+   train(diffusion, create_dataset(data), trainer=create_trainer(max_time=24))
+
+A model trained this way does not know the sizes of its training structures, so give
+``n_atoms`` as a number or a list when sampling.
 
 Differences from MatterGen
 --------------------------
@@ -131,7 +171,7 @@ because the paper does not state them.
 Other backbones
 ---------------
 
-All built-in backbones can generate the cell.  GemNet and CSPNet use the score
+All built-in :doc:`backbones` can generate the cell.  GemNet and CSPNet use the score
 heads of the papers they come from, MACE and UMA ones written for AGeDi.
 
 **GemNet** has the heads of MatterGen.  The positions score is the sum of direct

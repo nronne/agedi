@@ -25,6 +25,33 @@ In Python, the checkpoint can also be loaded directly:
    diffusion = load_mattergen("last.ckpt")
    atoms = sample(diffusion, n_samples=16, n_atoms="train", pbc=[True, True, True])
 
+To sample like MatterGen, use ancestral sampling with its Langevin corrector and number of
+steps.  This takes two evaluations of the network per step:
+
+.. code-block:: bash
+
+   agedi sample mattergen_base -n 16 -a train --steps 1000 --eps 0.001 \
+       --sampler ancestral --ancestral_corrector_steps 1
+
+Fine-tuning
+-----------
+
+Pass the model to :func:`~agedi.functional.train` with your own structures.  They must be
+periodic in all directions, with a cell each:
+
+.. code-block:: python
+
+   from ase.io import read
+   from agedi import create_dataset, create_trainer, load_mattergen, train
+
+   diffusion = load_mattergen("last.ckpt")
+   dataset = create_dataset(read("crystals.traj", ":"), batch_size=16)
+   trainer = create_trainer(epochs=100)
+   train(diffusion, dataset, trainer=trainer)
+
+When sampling from the new run directory, give ``n_atoms`` as a number or a list: the sizes
+for ``n_atoms="train"`` are not saved with it.
+
 What is the same
 ----------------
 
@@ -43,7 +70,8 @@ What differs
 
 - MatterGen samples with 1000 steps, each followed by a Langevin corrector step for
   cell and positions whose size is set by a signal-to-noise ratio.  AGeDi's default
-  sampler has no corrector.  Do not expect MatterGen's published metrics.
+  sampler has no corrector; the ancestral sampler can add it, as shown above.  Do not
+  expect MatterGen's published metrics.
 - AGeDi's loss differs from MatterGen's, see :doc:`variable_cell`.  The default
   learning rate is MatterGen's for fine-tuning, 5e-6.
 

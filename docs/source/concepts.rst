@@ -9,15 +9,17 @@ AGeDi uses ``AtomsGraph`` as the main data object:
 - Nodes: atomic numbers (``x``) and positions (``pos``)
 - Edges: neighbor graph from periodic cutoff
 - Graph-level data: cell, pbc, optional confinement
-- Optional mask marks fixed atoms during diffusion updates
+- Optional masks mark atoms that are fixed during diffusion updates, entirely or only in
+  position or element (see `Per-modality masks`_)
 
 Diffusion components
 --------------------
 
 ``Agedi`` combines:
 
-- A score model (predicts scores for configured targets)
-- One or more noisers (e.g., positions, types)
+- A score model (predicts scores for configured targets), built on one of several
+  :doc:`backbones`
+- One or more noisers (positions, types, cell)
 - Optimizer/scheduler configuration for Lightning training
 
 Supported score/noiser pairing is enforced by key matching.
@@ -25,7 +27,7 @@ Supported score/noiser pairing is enforced by key matching.
 Position noisers
 ----------------
 
-Three position noisers are available, each with a fixed prior and noise
+Four position noisers are available, each with a fixed prior and noise
 distribution baked in.  Choose based on the physics of your system:
 
 .. list-table::
@@ -69,7 +71,9 @@ Sampling semantics
 
 During sampling, required defaults depend on enabled noisers:
 
-- ``n_atoms`` can come from explicit input, ``atomic_numbers``, or ``formula``
+- ``n_atoms`` can come from explicit input, ``atomic_numbers``, or ``formula``.  It can
+  also be a list with one size per structure, or ``"train"`` to draw the sizes from the
+  training data; both need a model that generates the elements
 - ``atomic_numbers`` are needed if type noising is not enabled and formula is not provided
 - ``positions`` are needed if position noising is not enabled
 - ``cell`` is needed unless a template provides it or the model generates it
@@ -179,12 +183,23 @@ of extra score-model evaluations.
 Training outputs
 ----------------
 
-By default, training writes to ``logs/version_x``:
+By default, training writes to ``logs/agedi/version_x``, where ``agedi`` is the run name
+set by ``name``:
 
 - ``hparams.yaml``: run hyperparameters and data metadata
 - ``checkpoints/``: model checkpoints
 
 ``load_diffusion`` reconstructs the model from these artifacts.
+
+Guidance during sampling
+------------------------
+
+Two kinds of guidance can be added to a trained model without training it again:
+
+- **Force-field guidance** pulls samples towards low-energy geometries, using the force
+  field trained with ``force_field=True``.  See :doc:`tutorial/cli`.
+- **Novelty guidance** pushes samples away from structures that have been found already,
+  and from each other.  See :ref:`novelty-guidance`.
 
 Property conditioning
 ---------------------

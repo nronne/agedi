@@ -4,26 +4,37 @@ Installation
 Requirements
 ------------
 
-- Python >= 3.10
+- Python >= 3.12
 
 Install from GitHub
 -------------------
 
-Minimal install directly from GitHub:
-
-.. code-block:: console
-
-   pip install "agedi @ git+https://github.com/nronne/agedi.git"
-
-This installs the core package only. For the current release, training and
-sampling require the PaiNN backend, which depends on SchNetPack.
-
-Install with full model dependencies (required for training/sampling)
-directly from GitHub:
-
 .. code-block:: console
 
    pip install "agedi[full] @ git+https://github.com/nronne/agedi.git"
+
+The ``full`` extra is needed for training and sampling with every backbone.  It brings
+SchNetPack, which AGeDi uses for PaiNN, force fields and neighbour lists, and NVIDIA's
+``nvalchemi-toolkit-ops`` for neighbour lists on the GPU and ``compile=True``.
+
+Optional backbones
+------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Backbone
+     - Install
+   * - PaiNN, GemNet, CSPNet
+     - ``agedi[full]``
+   * - MACE
+     - ``agedi[full,mace]``
+   * - UMA
+     - ``agedi[full]`` and ``fairchem-core``, in an environment without
+       ``agedi[mace]``.  See :doc:`backbones` for the weights and their licence
+   * - MatterGen weights
+     - ``agedi[full]``; the MatterGen package is not needed.  See :doc:`mattergen`
 
 Developer install
 ----------------------
@@ -40,7 +51,9 @@ Clone from GitHub
    
 .. code-block:: console
 
-   pip install -e ".[full]"
+   pip install -e ".[test,full,mace]"
+
+The tests run with ``pytest``.
 
   
 Verify installation

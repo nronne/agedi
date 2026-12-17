@@ -31,6 +31,12 @@ Choose the noiser that matches your system type:
      - UniformCellConfined
      - TruncatedNormal
      - Surface overlayer/adsorbate
+   * - ``"FractionalPositions"`` / :class:`~agedi.diffusion.noisers.FractionalPositions`
+     - Uniform on the unit torus
+     - Wrapped normal
+     - Crystals, with ``"Cell"`` to generate the cell
+
+Add ``"Types"`` to generate the elements as well.
 
 
 Training
@@ -54,6 +60,54 @@ Here we show the same example as with the CLI, using
        max_time=2,  # hours
        log_dir="logs",
    )
+
+.. note::
+
+   On macOS and Windows, put the contents of a script under
+   ``if __name__ == "__main__":``.  The processes that load the data run the script again.
+
+Generating crystals
+-------------------
+
+With ``"FractionalPositions"``, ``"Cell"`` and ``"Types"`` the model generates the cell and
+the elements too, and needs no more input than the number of atoms:
+
+.. code-block:: python
+
+   from ase.io import read, write
+   from agedi import sample, train_from_atoms
+
+   diffusion, dataset, trainer = train_from_atoms(
+       read("crystals.traj", ":"),
+       noisers=("FractionalPositions", "Cell", "Types"),
+       cell_dof="full",     # "inplane" for 2D materials
+       max_time=24,
+   )
+
+   structures = sample(diffusion, n_samples=100, n_atoms="train")
+   write("sampled.traj", structures)
+
+``n_atoms="train"`` draws the sizes from the training data.  A list gives every structure
+its own size.  See :doc:`/variable_cell` for the method and its limitations, and
+:doc:`/mattergen` to start from the published MatterGen models instead.
+
+Freezing only positions or only elements
+----------------------------------------
+
+``mask="MaskFixedPositions"`` and ``mask="MaskFixedTypes"`` freeze one aspect of the
+``FixAtoms`` atoms in training.  In sampling, set ``mask_pos`` or ``mask_x`` on the template.
+This decorates a slab, keeping its atoms in place while generating their elements:
+
+.. code-block:: python
+
+   import torch
+   from agedi import AtomsGraph, sample
+
+   template = AtomsGraph.from_atoms(slab)
+   template.mask_x = torch.zeros(len(slab), dtype=torch.bool)   # False: generated
+   structures = sample(diffusion, n_samples=8, n_atoms=2, template=template)
+
+See :doc:`/concepts` for the rules.
 
 Force-field training with a regressor dataset
 ----------------------------------------------
@@ -152,8 +206,17 @@ To sample from a trained model:
    write("sampled.traj", structures)
 
 Similar to the CLI, this samples using the ``last_model.ckpt`` checkpoint found in
-``logs/agedi/version_0``. If you want to use a different checkpoint, you can
-specify the exact path to it when calling :func:`~agedi.functional.load_diffusion`.
+``logs/agedi/version_0``. To use a different one, pass it as ``checkpoint``:
+
+.. code-block:: python
+
+   diffusion = load_diffusion(
+       "logs/agedi/version_0",
+       checkpoint="logs/agedi/version_0/checkpoints/best_model.ckpt",
+   )
+
+If the model was trained with a cutoff above 6 Å, also pass ``cutoff`` to
+:func:`~agedi.functional.sample`, see :ref:`the note on cutoffs <sampling-cutoff>`.
 
 
 Inpainting
@@ -696,86 +759,76 @@ Core public functions
 - :func:`~agedi.functional.predict`
 - :func:`~agedi.functional.relax`
 - :func:`~agedi.functional.sample`
+- :func:`~agedi.functional.inpaint`
+- :func:`~agedi.functional.select_atoms`
+- :func:`~agedi.functional.load_mattergen`
+- :func:`~agedi.functional.convert_mattergen`
 - :func:`~agedi.functional.register_model`
 
-Custom model backends
-----------------------
+Choosing a backbone
+--------------------
 
-AGeDi ships with the ``"PaiNN"`` (SchNetPack), ``"GemNet"``, ``"CSPNet"``,
-``"MACE"`` (``agedi[mace]``), and ``"UMA"`` / ``"UMA-frozen"`` (``fairchem-core``)
-backends.
-
-.. list-table:: Score heads of the built-in backends
-   :header-rows: 1
-
-   * - Backend
-     - Positions
-     - Types
-     - Cell
-     - Diffusion time enters by default
-   * - PaiNN
-     - Gated equivariant blocks
-     - Linear
-     - Edge directions and pooled features
-     - In the heads
-   * - GemNet
-     - Direct edge forces, as in MatterGen
-     - Linear
-     - Edge directions, as in MatterGen
-     - In the backbone
-   * - CSPNet
-     - Linear, as in DiffCSP
-     - Linear
-     - Linear, as in DiffCSP
-     - In the backbone
-   * - MACE, UMA
-     - Direct-force message passing on all degrees
-     - Message passing on all degrees
-     - Message passing on all degrees, and the cell itself
-     - In the heads
-
-All of them also have a head for the ``FractionalPositions`` noiser.  See
-:doc:`/variable_cell` for details.
-
-With ``conditioning_input="backbone"``, PaiNN, MACE and UMA also take the diffusion
-time, and any other conditioning, at the atom embeddings, so that every message
-depends on it.  The heads then see only the features of the backbone.  For UMA the
-time enters through a map that starts at zero, so training still begins at the
-pretrained model; with ``UMA-frozen`` only this map and the heads are trained.
-Classifier-free guidance evaluates such a backbone twice per step.
-
-``time_encoding="sinusoidal"`` replaces the single sine and cosine of the time by
-``time_dim`` sines and cosines at different frequencies, as in DDPM.  MatterGen does
-not multiply the time by 1000 first; use ``time_scale=1`` for the same encoding:
+Pass ``model`` to :func:`~agedi.functional.create_diffusion` or
+:func:`~agedi.functional.train_from_atoms`:
 
 .. code-block:: python
 
-   diffusion = create_diffusion(
-       model="PaiNN",
-       conditioning_input="backbone",
-       time_encoding="sinusoidal",
-       time_dim=128,
+   diffusion, dataset, trainer = train_from_atoms(
+       data,
+       model="GemNet",     # "PaiNN" (default), "CSPNet", "MACE", "UMA", "UMA-frozen"
+       feature_size=128,
+       n_blocks=4,
    )
 
-The options of ``agedi train`` have the same names.
+:doc:`/backbones` describes the built-in ones, their installation, the options for the
+diffusion time (``conditioning_input``, ``time_encoding``), and how to register your own
+with :func:`~agedi.functional.register_model`.
 
-You can register
-your own GNN backbone via :func:`~agedi.functional.register_model`:
+.. _novelty-guidance:
+
+Novelty guidance
+----------------
+
+When a model is trained again and again on the structures it has found, as in a global
+optimisation, it tends to propose the same ones.  Novelty guidance pushes samples away
+from structures you already have, and from the other samples in their batch:
 
 .. code-block:: python
 
-   from agedi import register_model
+   from agedi import sample
+   from agedi.diffusion import NoveltyGuidanceConfig
 
-   def my_factory(cutoff, heads, feature_size, n_blocks, head_dim, n_rbf):
-       # Build and return (translator, representation, head_list)
-       ...
+   structures = sample(
+       diffusion,
+       n_samples=32,
+       formula="Pd4O4",
+       template=template,
+       novelty_guidance=NoveltyGuidanceConfig(
+           guidance=None,             # find the strength automatically ...
+           target_displacement=0.2,   # ... from this typical displacement in Å
+       ),
+       novelty_reference=found,       # ASE Atoms found so far
+   )
 
-   register_model("MyModel", my_factory)
+Structures are compared by the features of the backbone, averaged over their mobile atoms.
+The references are evaluated with the current model in every call, so nothing has to be
+updated after training.  With a template, every reference must start with the atoms of
+the template.
 
-   # A factory with a ``conditioning_input`` argument also supports that option.
+Important fields of :class:`~agedi.diffusion.NoveltyGuidanceConfig`:
 
-   # Then use it in create_diffusion / train_from_atoms:
-   diffusion = create_diffusion(model="MyModel", ...)
+- ``guidance`` (default ``0.0``, disabled): strength of the repulsion.  ``None`` sets it from
+  ``target_displacement``.  The value found is printed, and kept in
+  ``diffusion.novelty_calibrator.guidance``.
+- ``target_displacement`` (default ``0.2``): how far a typical structure is moved over the
+  whole trajectory, in Å.
+- ``sigma`` (default ``None``): distance in feature space below which structures count as too
+  similar.  ``None`` takes it from the distances between the references.
+- ``include_batch`` (default ``True``): also repel the samples of a batch from each other.
+- ``t_center``, ``t_width`` (defaults ``0.5``, ``0.2``): the diffusion times at which it acts.
+
+Without ``novelty_reference`` the samples are only repelled from each other.  Novelty
+guidance is not available with ``compile=True`` or on the command line.
 
 Additional sampling options
 -----------------------------

@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 
+- **Documentation** of the features above and of novelty guidance, with a new page on the
+  backbones.  The ``train.yaml`` template lists the options for the diffusion time.
+
 ### Changed
 - Custom noisers can tell the rest of the package how to treat them through
   attributes of ``Noiser`` (``modality``, ``acts_on_cell``, ``requires_fixed_cell``,

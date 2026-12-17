@@ -19,104 +19,177 @@ It is built around **PyTorch**, **PyTorch Geometric**, **PyTorch Lightning**, an
 
 **AGeDi** pronounced "A Jedi" is a library for **A**tomistic **Ge**nerative
 **Di**ffusion built on PyG, Lightning and ASE and offers customizable
-diffusion models for periodic atomistic material generation.
+diffusion models for clusters, surfaces, 2D materials and bulk crystals.
 
 - Full docs: https://agedi.readthedocs.io
 - CLI entrypoint: `agedi`
-- Primary model backend today: **PaiNN** (via SchNetPack)
 
 ## What AGeDi does
 
-AGeDi provides:
+- **Generates positions, elements and the unit cell**, separately or together
+- **Five backbones** with the same interface: PaiNN, GemNet, CSPNet, MACE, and the
+  pretrained UMA, fine-tuned or frozen. Your own can be registered
+- **Loads the published MatterGen weights**, to sample from or to train further
+- **Seven samplers**, among them ancestral sampling with MatterGen's Langevin corrector
+- **Steers generation** with templates, confinement, per-atom masks, property
+  conditioning, force-field guidance and novelty guidance
+- **Trains a force field** jointly with the diffusion model, to predict energies and
+  forces and to relax structures
+- **Inpaints**: regenerates selected atoms of an existing structure
+- Runs from the command line, a YAML file or Python, with ASE `Atoms` in and out
 
-- Data conversion from ASE `Atoms` to graph data (`AtomsGraph`)
-- Training pipeline for diffusion models over positions and atom types
-- Sampling pipeline from trained checkpoints (with optional templates)
-- CLI and Python functional API for reproducible workflows
+### What to diffuse
+
+| System | `--noisers` | Also useful |
+| --- | --- | --- |
+| Molecules and clusters | `Positions` | |
+| Bulk or surface in a fixed cell | `CellPositions` | `--mask MaskFixed` |
+| Adsorbates and surface layers | `ConfinedCellPositions` | `--confinement zmin zmax`, `--mask MaskFixed` |
+| Crystals with their cell | `FractionalPositions,Cell` | |
+| 2D materials with their cell | `FractionalPositions,Cell` | `--cell_dof inplane` |
+
+Add `Types` to any of them to generate the elements as well.
+
+### Backbones
+
+| `--model` | Origin | Needs |
+| --- | --- | --- |
+| `PaiNN` (default) | SchNetPack | `agedi[full]` |
+| `GemNet` | GemNet-dT, the denoiser of CDVAE and MatterGen | `agedi[full]` |
+| `CSPNet` | The denoiser of DiffCSP | `agedi[full]` |
+| `MACE` | `mace-torch`, trained from scratch | `agedi[full,mace]` |
+| `UMA`, `UMA-frozen` | Meta's pretrained universal model | `fairchem-core`, in its own environment |
+
+See [Backbones](https://agedi.readthedocs.io/en/latest/backbones.html) for how they differ.
 
 ## Installation
 
-Minimal install:
-
-```bash
-pip install "agedi @ git+https://github.com/nronne/agedi.git"
-```
-
-This installs the core package only. For the current release, training and
-sampling require PaiNN via SchNetPack:
+AGeDi needs Python 3.12 or newer.
 
 ```bash
 pip install "agedi[full] @ git+https://github.com/nronne/agedi.git"
 ```
 
+The `full` extra is needed for every backbone: it brings SchNetPack, which AGeDi uses for
+PaiNN, force fields and neighbour lists. Use `agedi[full,mace]` to add MACE.
+
+UMA needs `fairchem-core`, which conflicts with `agedi[mace]`, and weights that are
+under the FAIR Chemistry License. See the
+[installation guide](https://agedi.readthedocs.io/en/latest/installation.html).
+
 For contributors:
 
 ```bash
-pip install -e ".[test,full]"
+pip install -e ".[test,full,mace]"
 ```
 
 ## Quickstart (CLI)
 
+Surface structures on a template:
+
 ```bash
-# Train (example: 3 hours, surface/slab system)
-agedi train -t 3 --noisers ConfinedCellPositions --mask MaskFixed --confinement 2 10 PdO_training_data.traj
+# Train for 3 hours
+agedi train -T 3 --noisers ConfinedCellPositions --mask MaskFixed \
+    --confinement 2 10 PdO_training_data.traj
 
 # Inspect saved hyperparameters
-agedi inspect logs/version_0
+agedi inspect logs/agedi/version_0
 
 # Sample structures
-agedi sample logs/version_0 -f Pd2O2 --template_path template.traj --confinement 2 10
+agedi sample logs/agedi/version_0 -f Pd2O2 --template_path template.traj --confinement 2 10
+```
 
-# Predict energies and forces (requires model trained with --force_field)
-agedi predict logs/version_0 structures.traj
+Crystals, with cell and elements:
+
+```bash
+agedi train -T 24 --noisers FractionalPositions,Cell,Types --model GemNet crystals.traj
+
+# Number of atoms drawn from the training data, sampled like MatterGen
+agedi sample logs/agedi/version_0 -n 100 -a train --steps 1000 --eps 0.001 \
+    --sampler ancestral --ancestral_corrector_steps 1
+```
+
+Published MatterGen weights, after downloading a
+[checkpoint](https://huggingface.co/microsoft/mattergen):
+
+```bash
+agedi convert-mattergen last.ckpt mattergen_base
+agedi sample mattergen_base -n 16 -a train
+```
+
+More on existing structures:
+
+```bash
+# Regenerate the oxygen atoms
+agedi inpaint logs/agedi/version_0 structure.traj --symbols O
+
+# Energies and forces, and relaxation (model trained with --force_field)
+agedi predict logs/agedi/version_0 structures.traj
+agedi relax logs/agedi/version_0 structures.traj --fmax 0.05
 ```
 
 ## Quickstart (Python API)
 
 ```python
-from ase.io import read
-from agedi import train_from_atoms, sample, AtomsGraph
+from ase.io import read, write
+from agedi import AtomsGraph, sample, train_from_atoms
 
-data = read("PdO_training_data.traj", ":")
-diffusion, dataset, trainer = train_from_atoms(
-    data,
-    noisers=("Positions",),
-    style="surface",
-    mask="MaskFixed",
-    confinement=(2.0, 10.0),
-    max_time=3,
-)
+if __name__ == "__main__":
+    data = read("PdO_training_data.traj", ":")
+    diffusion, dataset, trainer = train_from_atoms(
+        data,
+        noisers=("ConfinedCellPositions",),
+        mask="MaskFixed",
+        confinement=(2.0, 10.0),
+        max_time=3,  # hours
+    )
 
-template = AtomsGraph.from_atoms(read("template.traj"), confinement=(2.0, 10.0))
-structures = sample(diffusion, n_samples=8, formula="Pd2O2", template=template)
+    template = AtomsGraph.from_atoms(read("template.traj"), confinement=(2.0, 10.0))
+    structures = sample(
+        diffusion,
+        n_samples=8,
+        formula="Pd2O2",
+        template=template,
+        confinement=(2.0, 10.0),
+    )
+    write("sampled.traj", structures)
 ```
 
-To additionally train a force-field and run predictions:
+Crystals, with cell and elements:
 
 ```python
-from ase.io import read, write
-from agedi import train_from_atoms, load_diffusion, predict
+diffusion, _, _ = train_from_atoms(
+    read("crystals.traj", ":"),
+    model="GemNet",
+    noisers=("FractionalPositions", "Cell", "Types"),
+)
+structures = sample(diffusion, n_samples=100, n_atoms="train")
+```
 
-data = read("PdO_training_data.traj", ":")  # must contain forces and energy
+To additionally train a force field and run predictions:
+
+```python
+from agedi import load_diffusion, predict, relax
+
+# The training data must contain forces and energies
 diffusion, _, _ = train_from_atoms(data, noisers=("CellPositions",), force_field=True)
 
-# Later, predict on new structures
-diffusion = load_diffusion("logs/version_0")
-predicted = predict(diffusion, read("structures.traj", index=":"))
-write("predicted.traj", predicted)
+# Later, on new structures
+diffusion = load_diffusion("logs/agedi/version_0")
+relaxed = relax(diffusion, read("structures.traj", ":"), fmax=0.05)
+predicted = predict(diffusion, relaxed)
 ```
 
 ## Documentation map
 
-The documentation has dedicated pages for:
-
-- System overview and code architecture
-- Installation and environment setup
-- CLI and Python workflows
-- End-to-end PdO tutorial
-- Pitfalls and troubleshooting
-- Publication references and citation text
-- API reference (auto-generated)
+- [Overview](https://agedi.readthedocs.io/en/latest/overview.html) and
+  [concepts](https://agedi.readthedocs.io/en/latest/concepts.html): noisers, masks, inpainting, conditioning
+- [Backbones](https://agedi.readthedocs.io/en/latest/backbones.html): choosing one, time conditioning, adding your own
+- [Generating the unit cell](https://agedi.readthedocs.io/en/latest/variable_cell.html) and
+  [MatterGen weights](https://agedi.readthedocs.io/en/latest/mattergen.html)
+- [Usage guide](https://agedi.readthedocs.io/en/latest/tutorial/tutorial.html): CLI, Python, YAML, objects, and a PdO example
+- [Troubleshooting](https://agedi.readthedocs.io/en/latest/troubleshooting.html)
+- [Changelog](CHANGELOG.md)
 
 ## References
 
@@ -126,3 +199,5 @@ The documentation has dedicated pages for:
 ## Citation
 
 If you use AGeDi in research, please cite the paper above and the AGeDi preprint.
+Please also cite the original work behind the backbone or weights you use, see
+[References](https://agedi.readthedocs.io/en/latest/references.html).

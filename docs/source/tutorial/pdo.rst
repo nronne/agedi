@@ -33,7 +33,7 @@ Using the CLI:
 
 .. code-block:: console
 
-   agedi train -t 3 --noisers ConfinedCellPositions --mask MaskFixed --confinement 2 10 PdO_training_data.traj
+   agedi train -T 3 --noisers ConfinedCellPositions --mask MaskFixed --confinement 2 10 PdO_training_data.traj
 
 Notes:
 
