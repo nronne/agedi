@@ -8,7 +8,7 @@ from rich.console import Console
 
 from agedi.data import AtomsGraph
 
-from ._common import resolve_cutoff
+from agedi.utils.cutoff import resolve_cutoff
 
 
 def predict(

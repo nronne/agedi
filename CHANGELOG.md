@@ -107,6 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as properties for ``l = 0`` and ``l = 1``.
 
 ### Fixed
+- **Sampling and inpainting use the cutoff of the model.**  They always built neighbour
+  lists with 6 Å, so that models trained with a larger cutoff missed neighbours.
+  Results change for models with a cutoff other than 6 Å.  `cutoff` of `sample()` now also
+  applies to templates, which kept the cutoff they were built with.
+- **`load_diffusion` loads the `.ckpt` file it is given**, also in the commands that take
+  the path of a model.  It loaded `last_model.ckpt` of the same run instead, without a
+  warning.  The path of `hparams.yaml` is now accepted, as documented.
 - **Novelty guidance with a `type_map`** computed the features of the reference
   structures, and of the samples after the last step, from atomic numbers instead of the
   indices the score network is trained on.  Pass `noisers=diffusion.noisers` when

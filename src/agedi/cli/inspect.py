@@ -82,12 +82,10 @@ def inspect(path: str) -> None:
     loss, etc.) from the latest checkpoint.
     """
     from agedi.api._display import _print_training_config
+    from agedi.api.diffusion import run_directory
 
     console = Console()
-    root_path = Path(path)
-    # If the user points at a checkpoint file, go up two levels to the run dir.
-    if root_path.is_file():
-        root_path = root_path.parent.parent
+    root_path = run_directory(path)
 
     params_path = root_path / "hparams.yaml"
     if not params_path.exists():

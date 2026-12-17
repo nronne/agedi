@@ -271,6 +271,30 @@ def create_diffusion(
     ).to(torch_device)
 
 
+def run_directory(path: Union[str, Path]) -> Path:
+    """Return the run directory that *path* belongs to.
+
+    Parameters
+    ----------
+    path:
+        The directory itself, its ``hparams.yaml``, or a file in its
+        ``checkpoints`` directory.
+
+    Returns
+    -------
+    Path
+        The directory containing ``hparams.yaml``.
+    """
+    path = Path(path)
+    if path.is_file():
+        path = path.absolute()
+    if path.suffix in (".yaml", ".yml"):
+        return path.parent
+    if path.suffix == ".ckpt" or path.is_file():
+        return path.parent.parent
+    return path
+
+
 def load_diffusion(
     path: Union[str, Path],
     checkpoint: Optional[Union[str, Path]] = None,
@@ -285,20 +309,22 @@ def load_diffusion(
     Parameters
     ----------
     path:
-        Path to the AGeDi log / model directory (or directly to the
-        ``hparams.yaml`` file).
+        Path to the AGeDi log / model directory, its ``hparams.yaml`` file, or
+        one of the ``.ckpt`` files in its ``checkpoints`` directory, which is
+        then the one that is loaded.
     checkpoint:
-        Path to a specific checkpoint file.  When ``None`` the latest
-        checkpoint (``checkpoints/last_model.ckpt``) is loaded automatically.
+        Path to a specific checkpoint file.  Takes precedence over *path*.  When
+        neither names one, the latest checkpoint
+        (``checkpoints/last_model.ckpt``) is loaded.
     device:
         Device to load the model onto.  When ``None`` CUDA is used if
         available, otherwise CPU.
     """
     from hydra.utils import instantiate as hydra_instantiate
 
-    root_path = Path(path)
-    if root_path.is_file():
-        root_path = root_path.parent.parent
+    root_path = run_directory(path)
+    if checkpoint is None and Path(path).suffix == ".ckpt":
+        checkpoint = path
 
     params_path = root_path / "hparams.yaml"
     if not params_path.exists():

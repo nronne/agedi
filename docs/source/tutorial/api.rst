@@ -206,17 +206,11 @@ To sample from a trained model:
    write("sampled.traj", structures)
 
 Similar to the CLI, this samples using the ``last_model.ckpt`` checkpoint found in
-``logs/agedi/version_0``. To use a different one, pass it as ``checkpoint``:
+``logs/agedi/version_0``. To use a different one, give its path:
 
 .. code-block:: python
 
-   diffusion = load_diffusion(
-       "logs/agedi/version_0",
-       checkpoint="logs/agedi/version_0/checkpoints/best_model.ckpt",
-   )
-
-If the model was trained with a cutoff above 6 Å, also pass ``cutoff`` to
-:func:`~agedi.functional.sample`, see :ref:`the note on cutoffs <sampling-cutoff>`.
+   diffusion = load_diffusion("logs/agedi/version_0/checkpoints/best_model.ckpt")
 
 
 Inpainting

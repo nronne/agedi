@@ -54,15 +54,7 @@ differently:
   ``cutoff`` must equal that of the checkpoint, and ``feature_size`` and ``n_rbf``
   apply to the score heads.
 
-.. _sampling-cutoff:
-
-.. note::
-
-   Sampling and inpainting build neighbour lists with a cutoff of 6 Å unless told
-   otherwise; they do not read it from the model.  For a model trained with a larger
-   cutoff this leaves out neighbours, so pass the same value to :func:`~agedi.functional.sample` or
-   :func:`~agedi.functional.inpaint` as ``cutoff``.  The command line has no such
-   option.  ``predict`` and ``relax`` do read it from the model.
+Sampling, inpainting, prediction and relaxation use the cutoff of the model.
 
 Score heads
 -----------

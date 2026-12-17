@@ -14,7 +14,7 @@ from agedi.diffusion.guidance import (
     post_diffusion_relaxation_step,
 )
 
-from ._common import resolve_cutoff
+from agedi.utils.cutoff import resolve_cutoff
 
 
 def _graph_from_atoms(

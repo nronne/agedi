@@ -57,17 +57,6 @@ Sampling input pitfalls
   ``n_atoms="train"`` needs a model that generates the elements, and one that knows the
   sizes of its training structures.  Models trained before this was added do not.
 
-- **Wrong checkpoint loaded**
-
-  Given the path of a ``.ckpt`` file alone, ``agedi sample`` and
-  ``load_diffusion(path)`` use it only to find the run, and load ``last_model.ckpt``.  Pass
-  the file as ``load_diffusion(run_directory, checkpoint=file)``.
-
-- **Model trained with a cutoff above 6 Å**
-
-  Pass ``cutoff`` to ``sample`` and ``inpaint``, see :ref:`the note on cutoffs
-  <sampling-cutoff>`.
-
 - **"Templates are not supported by models that generate the cell"**
 
   Inpainting and ``compile=True`` are rejected as well, and so is ``cell`` unless the model

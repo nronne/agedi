@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from ase.io import read, write
 
+from agedi.api.diffusion import run_directory
 from agedi.functional import load_diffusion, sample as functional_sample
 from agedi.data import AtomsGraph
 
@@ -343,10 +344,7 @@ def sample(path: str, **kwargs) -> None:
         and not kwargs["non_periodic"]
     ):
         # Fall back to cell stored in hparams (periodic models only)
-        root_path = Path(path)
-        if root_path.is_file():
-            root_path = root_path.parent.parent
-        with open(root_path / "hparams.yaml", "r") as f:
+        with open(run_directory(path) / "hparams.yaml", "r") as f:
             params = yaml.safe_load(f)
         cell = np.array(params["cell"]).reshape(3, 3)
 

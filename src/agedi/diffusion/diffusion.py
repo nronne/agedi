@@ -21,6 +21,7 @@ from tqdm import tqdm
 
 from agedi.data import MASK_MODALITIES, AtomsGraph
 from agedi.diffusion.noisers import Noiser
+from agedi.utils.cutoff import resolve_sampling_cutoff
 
 from .guidance import (
     BatchedLBFGSStepSizer,
@@ -562,6 +563,9 @@ class Diffusion:
             template_masks, template_values = self._prepare_template(template)
 
             new_graph = template.clone()
+            if not fully_connected:
+                # The template was built before the model was known.
+                new_graph.cutoff = graph.cutoff
             # The template's own masks have the wrong length for the combined
             # graph and would interfere with the assignments below.
             for name in ("mask", *(f"mask_{key}" for key in MASK_MODALITIES)):
@@ -1501,7 +1505,7 @@ class Diffusion:
         template=None,
         batch_size: Optional[int] = 64,
         steps: Optional[int] = 500,
-        cutoff: Optional[float] = 6.0,
+        cutoff: Optional[float] = None,
         eps: Optional[float] = 1e-3,
         n_atoms: Optional[Union[int, Sequence[int]]] = None,
         atomic_numbers: Optional[List[int]] = None,
@@ -1555,7 +1559,8 @@ class Diffusion:
         steps : int, optional
             Number of reverse-diffusion steps.
         cutoff : float, optional
-            Cutoff radius for the neighbour list.
+            Cutoff radius for the neighbour list, also when a template has another.
+            Defaults to the cutoff of the model.
         eps : float, optional
             Minimum time value at the end of the trajectory.
         n_atoms : int or sequence of int, optional
@@ -1656,6 +1661,8 @@ class Diffusion:
         """
         if ff_guidance is None:
             ff_guidance = ForcefieldGuidanceConfig()
+
+        cutoff = resolve_sampling_cutoff(self, cutoff)
 
         self.score_model.sample_mode()
 

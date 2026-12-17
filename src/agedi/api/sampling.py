@@ -9,6 +9,7 @@ from ase import Atoms
 from rich.console import Console
 
 from agedi.data import MASK_MODALITIES, AtomsGraph
+from agedi.utils.cutoff import resolve_sampling_cutoff
 
 from ._display import _print_sampling_config
 
@@ -56,7 +57,7 @@ def sample(
     compile: bool = False,
     steps: int = 500,
     eps: float = 1e-3,
-    cutoff: float = 6.0,
+    cutoff: Optional[float] = None,
     batch_size: int = 64,
     ff_guidance: Optional["ForcefieldGuidanceConfig"] = None,
     novelty_guidance: Optional["NoveltyGuidanceConfig"] = None,
@@ -113,8 +114,8 @@ def sample(
         to generate the positions or elements of some of them as well.
     cutoff:
         Neighbour-list cutoff radius in Ångström, used both for the sampled
-        graphs and for featurising *novelty_reference*.  Should match the
-        cutoff the model was trained with.  Defaults to ``6.0``.
+        graphs, including those on a template, and for featurising
+        *novelty_reference*.  Defaults to the cutoff of the model.
     ff_guidance:
         Force-field guidance configuration.  When ``None`` (default) a
         :class:`~agedi.diffusion.ForcefieldGuidanceConfig` with default
@@ -160,6 +161,8 @@ def sample(
         ``False``.
     """
     from agedi.diffusion import ForcefieldGuidanceConfig
+
+    cutoff = resolve_sampling_cutoff(diffusion, cutoff)
 
     # Convert an ASE Atoms template to AtomsGraph if needed.
     if template is not None and isinstance(template, Atoms):

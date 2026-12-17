@@ -168,8 +168,8 @@ Sampling
    agedi sample logs/agedi/version_0 -f Pd2O2 --template_path template.traj --steps 500 --confinement 2 10
 
 This samples using the ``last_model.ckpt`` checkpoint found in
-``logs/agedi/version_0``. To use a different checkpoint, sample from Python, see
-:doc:`api`: the path of a ``.ckpt`` file selects only the run, not the file.
+``logs/agedi/version_0``. To use a different checkpoint, give its path, such as
+``logs/agedi/version_0/checkpoints/best_model.ckpt``.
 
 Important options:
 

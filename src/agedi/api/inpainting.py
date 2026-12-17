@@ -9,6 +9,7 @@ from ase import Atoms
 from rich.console import Console
 
 from agedi.data import AtomsGraph
+from agedi.utils.cutoff import resolve_sampling_cutoff
 
 from ._display import _print_inpainting_config
 from ._selection import select_atoms
@@ -48,7 +49,7 @@ def inpaint(
     batch_size: int = 64,
     n_resample: int = 1,
     jump_length: int = 1,
-    cutoff: float = 6.0,
+    cutoff: Optional[float] = None,
     confinement: Optional[Tuple[float, float]] = None,
     compile: bool = False,
     sampler=None,
@@ -145,7 +146,8 @@ def inpaint(
         Sub-steps per resampling pass before jumping back. Only meaningful
         when ``n_resample`` > 1.
     cutoff:
-        Cutoff radius used when converting ``atoms`` to a graph.
+        Cutoff radius used when converting ``atoms`` to a graph.  Defaults to
+        the cutoff of the model.
     confinement:
         Optional ``(z_min, z_max)`` confinement bounds.
     compile:
@@ -214,6 +216,7 @@ def inpaint(
         for a in atoms_list
     ]
     fully_connected = getattr(diffusion, "fully_connected", False)
+    cutoff = resolve_sampling_cutoff(diffusion, cutoff)
     structures = [
         AtomsGraph.from_atoms(
             a,
