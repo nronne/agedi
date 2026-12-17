@@ -1,5 +1,12 @@
 from .gemnet import GemNet
-from .heads import PositionsScore, TypesScore
+from .heads import CellScore, FractionalPositionsScore, PositionsScore, TypesScore
 from .translator import GemNetTranslator
 
-__all__ = ["GemNet", "GemNetTranslator", "PositionsScore", "TypesScore"]
+__all__ = [
+    "CellScore",
+    "FractionalPositionsScore",
+    "GemNet",
+    "GemNetTranslator",
+    "PositionsScore",
+    "TypesScore",
+]

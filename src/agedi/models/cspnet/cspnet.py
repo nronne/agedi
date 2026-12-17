@@ -181,7 +181,8 @@ class CSPNet(nn.Module):
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """Compute the representation and add it to *batch*."""
         cell, idx_m = batch[CELL], batch[IDX_M]
-        if (torch.linalg.det(cell).abs() < 1e-6).any():
+        # Far below any cell that the diffusion of the cell can visit.
+        if (torch.linalg.det(cell).abs() < 1e-12).any():
             raise ValueError(
                 "CSPNet works in fractional coordinates and needs a cell with "
                 "non-zero volume. Put non-periodic structures in a box, or use "

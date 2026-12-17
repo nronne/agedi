@@ -92,15 +92,15 @@ because the paper does not state them.
      - AGeDi
    * - Backbone
      - GemNet-dT
-     - PaiNN with normalised features.  Without normalisation, training
-       diverges on the dense cells that the diffusion visits.  Models with a
-       fixed cell keep plain PaiNN
+     - By default PaiNN with normalised features.  Without normalisation,
+       training diverges on the dense cells that the diffusion visits.  Models
+       with a fixed cell keep plain PaiNN.  For GemNet-dT and CSPNet see
+       `Other backbones`_
    * - Cell score
      - Learned scalar per edge times the outer product of its direction, from
-       every layer
-     - The same, from the last layer only and averaged over edges (as in the
-       paper; the released code sums).  Plus a term from the pooled atom
-       features and the cell itself
+       every layer, averaged over edges
+     - With PaiNN the same, from the last layer only, plus a term from the
+       pooled atom features and the cell itself
    * - Element diffusion
      - D3PM with absorbing state
      - Score entropy with absorbing state, as in earlier AGeDi releases.  The
@@ -125,6 +125,31 @@ because the paper does not state them.
    * - ``inplane``, ``frozen``
      - Not available
      - AGeDi additions
+
+Other backbones
+---------------
+
+Besides PaiNN, ``--model GemNet`` and ``--model CSPNet`` can generate the cell.
+They use the score heads of the papers they come from.
+
+**GemNet** has the heads of MatterGen.  The positions score is the sum of direct
+edge forces, converted to fractional coordinates.  The cell score is the one in the
+table above, from every layer.  As in MatterGen, the edges then also know their
+angles to the lattice vectors.  Two things keep training stable on badly distorted
+cells:
+
+- Sums over more than about 30 neighbours are scaled down to that number, where
+  MatterGen keeps the 50 nearest neighbours.
+- The conversion to fractional coordinates is damped for cells thinner than about
+  0.5 Å, where MatterGen divides by the cell.
+
+**CSPNet** has the heads of DiffCSP: linear maps from the atom features to the
+fractional score, and from their mean to a matrix that multiplies the cell.  The
+noise of AGeDi's cell is symmetric and relative to its size, unlike DiffCSP's.  The
+head therefore returns the symmetric part, for the cell divided by
+:math:`n^{1/3}`.
+
+MACE and UMA do not have these heads yet.
 
 Limitations
 -----------

@@ -693,23 +693,31 @@ backends.
    * - Backend
      - Positions
      - Types
+     - Cell
      - Diffusion time enters
    * - PaiNN
      - Gated equivariant blocks
      - Linear
+     - Edge directions and pooled features
      - In the heads
    * - GemNet
      - Direct edge forces, as in MatterGen
      - Linear
+     - Edge directions, as in MatterGen
      - In the backbone
    * - CSPNet
      - Linear, as in DiffCSP
      - Linear
+     - Linear, as in DiffCSP
      - In the backbone
    * - MACE, UMA
      - Direct-force message passing on all degrees
      - Message passing on all degrees
+     - None
      - In the heads
+
+Backends with a cell head also support the ``FractionalPositions`` noiser.  See
+:doc:`/variable_cell` for details.
 
 You can register
 your own GNN backbone via :func:`~agedi.functional.register_model`:

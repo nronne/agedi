@@ -15,9 +15,10 @@ Deviations from the reference implementation:
   onto the atoms inside the backbone; the score head then combines the channels.
   This keeps the output a per-atom representation.
 * The energy branch of the output blocks is left out, as nothing reads it.
-* MatterGen also gives the edges their angles to the lattice vectors, to predict
-  the lattice.  That is left out: it would make the output depend on the
-  orientation of a cluster in its box.
+* MatterGen always gives the edges their angles to the lattice vectors.  Here
+  that is part of the option ``lattice``, used when the cell is generated.  For a
+  fixed cell it would make the output depend on the orientation of a cluster in
+  its box.
 
 As in MatterGen, the diffusion time enters through a linear layer on the atom
 embeddings, see :class:`~agedi.models.input_conditioning.InputConditioning`.
@@ -42,6 +43,11 @@ from agedi.models.graph_translator import (
     Z,
 )
 from agedi.models.input_conditioning import InputConditioning
+from agedi.utils.lattice import free_components
+
+# Symmetric tensors per atom and channel, ``(n, 6, channels)``, with the components
+# in the order of ``free_components("full")``.
+LATTICE = "lattice_representation"
 
 INV_SQRT_2 = 1 / math.sqrt(2)
 
@@ -232,11 +238,9 @@ class TripletInteraction(nn.Module):
         emb_cbf: int,
         n_rbf: int,
         n_spherical: int,
-        sum_scale: float,
     ) -> None:
         """Initialise the interaction."""
         super().__init__()
-        self.sum_scale = sum_scale
         self.down = Dense(emb_edge, emb_trip)
         self.rbf_in = Dense(emb_rbf, emb_trip, activation=False)
         # Radial part of the circular basis, separately for every angular order.
@@ -257,6 +261,7 @@ class TripletInteraction(nn.Module):
         angular: torch.Tensor,
         triplets: Tuple[torch.Tensor, torch.Tensor],
         reverse: Tuple[torch.Tensor, torch.Tensor],
+        scale_edge: torch.Tensor,
     ) -> torch.Tensor:
         """Return the triplet messages for every edge."""
         edge_out, edge_in = triplets
@@ -267,7 +272,7 @@ class TripletInteraction(nn.Module):
         )
         radial = torch.einsum("er,src->esc", rbf, self.radial)
         x = torch.einsum("esc,est->ect", radial, x)
-        x = torch.einsum("ect,tcu->eu", x, self.bilinear) * self.sum_scale
+        x = torch.einsum("ect,tcu->eu", x, self.bilinear) * scale_edge
 
         # Also pass the message to the opposite edge, which keeps the embeddings
         # of i -> j and j -> i coupled.
@@ -279,21 +284,18 @@ class TripletInteraction(nn.Module):
 class AtomUpdate(nn.Module):
     """Aggregate edge embeddings on the atoms."""
 
-    def __init__(
-        self, emb_atom: int, emb_edge: int, emb_rbf: int, sum_scale: float
-    ) -> None:
+    def __init__(self, emb_atom: int, emb_edge: int, emb_rbf: int) -> None:
         """Initialise the block."""
         super().__init__()
-        self.sum_scale = sum_scale
         self.rbf = Dense(emb_rbf, emb_edge, activation=False)
         self.mlp = nn.Sequential(Dense(emb_edge, emb_atom), *_residual_stack(3, emb_atom))
 
     def forward(
-        self, m: torch.Tensor, rbf_emb: torch.Tensor, idx_i: torch.Tensor, n_atoms: int
+        self, m: torch.Tensor, rbf_emb: torch.Tensor, idx_i: torch.Tensor, scale: torch.Tensor
     ) -> torch.Tensor:
         """Return the atom updates."""
-        x = _scatter_sum(m * self.rbf(rbf_emb), idx_i, n_atoms)
-        return self.mlp(x * self.sum_scale)
+        x = _scatter_sum(m * self.rbf(rbf_emb), idx_i, scale.shape[0])
+        return self.mlp(x * scale)
 
 
 class EdgeEmbedding(nn.Module):
@@ -326,17 +328,16 @@ class InteractionBlock(nn.Module):
         emb_cbf: int,
         n_rbf: int,
         n_spherical: int,
-        sum_scale: float,
     ) -> None:
         """Initialise the block."""
         super().__init__()
         self.skip = Dense(emb, emb)
         self.triplet = TripletInteraction(
-            emb, emb_trip, emb_rbf, emb_cbf, n_rbf, n_spherical, sum_scale
+            emb, emb_trip, emb_rbf, emb_cbf, n_rbf, n_spherical
         )
         self.before_skip = _residual_stack(1, emb)
         self.after_skip = _residual_stack(1, emb)
-        self.atom_update = AtomUpdate(emb, emb, emb_rbf, sum_scale)
+        self.atom_update = AtomUpdate(emb, emb, emb_rbf)
         self.concat = EdgeEmbedding(emb, emb, emb)
         self.residual_m = _residual_stack(1, emb)
 
@@ -351,13 +352,14 @@ class InteractionBlock(nn.Module):
         idx_j: torch.Tensor,
         triplets: Tuple[torch.Tensor, torch.Tensor],
         reverse: Tuple[torch.Tensor, torch.Tensor],
+        scale: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return the updated atom and edge embeddings."""
-        x = self.triplet(m, rbf, rbf_emb, angular, triplets, reverse)
+        x = self.triplet(m, rbf, rbf_emb, angular, triplets, reverse, scale[idx_i])
         x = self.before_skip((self.skip(m) + x) * INV_SQRT_2)
         m = self.after_skip((m + x) * INV_SQRT_2)
 
-        h = (h + self.atom_update(m, rbf_emb, idx_i, h.shape[0])) * INV_SQRT_2
+        h = (h + self.atom_update(m, rbf_emb, idx_i, scale)) * INV_SQRT_2
         m = (m + self.residual_m(self.concat(h, m, idx_i, idx_j))) * INV_SQRT_2
         return h, m
 
@@ -369,6 +371,20 @@ class EdgeOutput(nn.Module):
         """Initialise the block."""
         super().__init__()
         self.mlp = nn.Sequential(Dense(emb, emb), *_residual_stack(3, emb))
+        self.rbf = Dense(emb_rbf, emb, activation=False)
+
+    def forward(self, m: torch.Tensor, rbf_emb: torch.Tensor) -> torch.Tensor:
+        """Return the features, which vanish smoothly at the cutoff."""
+        return self.mlp(m) * self.rbf(rbf_emb)
+
+
+class LatticeOutput(nn.Module):
+    """Invariant per-edge features for the lattice score, as in MatterGen."""
+
+    def __init__(self, emb: int, emb_rbf: int) -> None:
+        """Initialise the block."""
+        super().__init__()
+        self.mlp = nn.Sequential(Dense(emb, emb), Dense(emb, emb, activation=False))
         self.rbf = Dense(emb_rbf, emb, activation=False)
 
     def forward(self, m: torch.Tensor, rbf_emb: torch.Tensor) -> torch.Tensor:
@@ -412,6 +428,14 @@ class GemNet(nn.Module):
     conditioning_dim : int
         Total size of the conditionings, such as the diffusion time, that are mixed
         into the atom embeddings.  With 0 the backbone is not conditioned.
+    lattice : bool
+        Whether to add what MatterGen uses to predict the lattice: the cosines
+        between edges and lattice vectors as input, and a symmetric tensor
+        ``sum_j g_ij * (r_ij r_ij^T) / |r_ij|^2`` per atom and channel as output.
+        ``g_ij`` are per-edge features of all blocks, separate from ``f_ij``.
+        Diffusing the cell visits very dense structures, so sums over more than
+        ``avg_num_neighbors`` neighbours are then scaled down to that number.
+        MatterGen instead keeps the 50 nearest neighbours.
     """
 
     def __init__(
@@ -427,6 +451,7 @@ class GemNet(nn.Module):
         avg_num_neighbors: float = 30.0,
         max_z: int = 101,
         conditioning_dim: int = 0,
+        lattice: bool = False,
     ) -> None:
         """Initialise the backbone."""
         super().__init__()
@@ -443,6 +468,7 @@ class GemNet(nn.Module):
         self.avg_num_neighbors = float(avg_num_neighbors)
         self.max_z = max_z
         self.conditioning_dim = conditioning_dim
+        self.lattice = lattice
         self.sum_scale = self.avg_num_neighbors**-0.5
 
         self.cutoff_fn = PolynomialEnvelope(cutoff)
@@ -463,7 +489,6 @@ class GemNet(nn.Module):
                     emb_cbf,
                     n_rbf,
                     n_spherical,
-                    self.sum_scale,
                 )
                 for _ in range(n_interactions)
             ]
@@ -471,6 +496,19 @@ class GemNet(nn.Module):
         self.outputs = nn.ModuleList(
             [EdgeOutput(n_atom_basis, emb_rbf) for _ in range(n_interactions + 1)]
         )
+        if lattice:
+            self.lattice_angles = nn.Sequential(
+                nn.Linear(n_atom_basis + 3, n_atom_basis),
+                nn.ReLU(),
+                nn.Linear(n_atom_basis, n_atom_basis),
+            )
+            self.lattice_rbf_embedding = Dense(n_rbf, emb_rbf, activation=False)
+            self.lattice_outputs = nn.ModuleList(
+                [
+                    LatticeOutput(n_atom_basis, emb_rbf)
+                    for _ in range(n_interactions + 1)
+                ]
+            )
 
     def get_hparams(self) -> Dict:
         """Return the hyperparameters needed to reconstruct this backbone."""
@@ -487,6 +525,7 @@ class GemNet(nn.Module):
             "avg_num_neighbors": self.avg_num_neighbors,
             "max_z": self.max_z,
             "conditioning_dim": self.conditioning_dim,
+            "lattice": self.lattice,
         }
 
     @staticmethod
@@ -517,20 +556,44 @@ class GemNet(nn.Module):
         rbf = self.radial_basis(distance)
         rbf_emb = self.rbf_embedding(rbf)
 
+        scale = torch.full_like(pos[:, :1], self.sum_scale)
+        if self.lattice:
+            # Smooth count of the neighbours, beyond which sums turn into means.
+            count = _scatter_sum(self.cutoff_fn(distance), idx_i, n_atoms)
+            scale = scale / (count / self.avg_num_neighbors).clamp(min=1).unsqueeze(-1)
+
         h = self.embedding(batch[Z])
         if self.conditioning_dim:
             h = self.conditioning(h, batch)
         m = self.edge_embedding(h, rbf, idx_i, idx_j)
+        if self.lattice:
+            cell = batch[CELL][batch[IDX_M][idx_i]]
+            cosines = F.cosine_similarity(direction.unsqueeze(1), cell, dim=-1)
+            m = self.lattice_angles(torch.cat([m, cosines], dim=-1))
+            lattice_rbf = self.lattice_rbf_embedding(rbf)
+            lattice_features = self.lattice_outputs[0](m, lattice_rbf)
         edge_features = self.outputs[0](m, rbf_emb)
-        for interaction, output in zip(self.interactions, self.outputs[1:]):
+        for block, (interaction, output) in enumerate(
+            zip(self.interactions, self.outputs[1:]), start=1
+        ):
             h, m = interaction(
-                h, m, rbf, rbf_emb, angular, idx_i, idx_j, triplets, reverse
+                h, m, rbf, rbf_emb, angular, idx_i, idx_j, triplets, reverse, scale
             )
             edge_features = edge_features + output(m, rbf_emb)
+            if self.lattice:
+                lattice_features = lattice_features + self.lattice_outputs[block](
+                    m, lattice_rbf
+                )
 
         vector = _scatter_sum(
             direction.unsqueeze(-1) * edge_features.unsqueeze(1), idx_i, n_atoms
         )
         batch[SCALAR] = h
-        batch[VECTOR] = vector * self.sum_scale
+        batch[VECTOR] = vector * scale.unsqueeze(-1)
+        if self.lattice:
+            rows, cols = free_components("full")
+            outer = direction[:, rows] * direction[:, cols]
+            batch[LATTICE] = _scatter_sum(
+                outer.unsqueeze(-1) * lattice_features.unsqueeze(1), idx_i, n_atoms
+            )
         return batch

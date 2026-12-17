@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (``agedi.models.equivariant_heads``).  They read the features of every degree,
   for MACE also of every layer, and do one more round of message passing in which
   the diffusion time takes part.
+- **Cell generation with GemNet and CSPNet.**  Both support the
+  ``FractionalPositions`` and ``Cell`` noisers, with the score heads of MatterGen
+  and DiffCSP respectively.  Dense and nearly flat cells are handled differently
+  from MatterGen, see the documentation.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 
