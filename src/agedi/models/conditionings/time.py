@@ -154,5 +154,9 @@ class SinusoidalTimeConditioning(TimeConditioning):
 
     def get_conditioning(self, t: torch.Tensor) -> torch.Tensor:
         """Encode times ``(n_nodes, 1)`` as ``(n_nodes, output_dim, 1)``."""
-        angles = self.scale * t * self.frequencies.to(t.dtype)
+        angles = self._angles(t)
         return torch.cat([angles.sin(), angles.cos()], dim=-1).unsqueeze(-1)
+
+    def _angles(self, t: torch.Tensor) -> torch.Tensor:
+        """Phase of every frequency, shape ``(n_nodes, output_dim / 2)``."""
+        return self.scale * t * self.frequencies.to(t.dtype)

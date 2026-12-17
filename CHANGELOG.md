@@ -94,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PyTorch.
 
 ### Changed
+- Custom noisers can tell the rest of the package how to treat them through
+  attributes of ``Noiser`` (``modality``, ``acts_on_cell``, ``requires_fixed_cell``,
+  ``accepts_cell``, ``encodes_state`` and others).  Before, only the built-in noisers
+  were recognised, by their keys.
 - ``Representation`` stores features of any degree ``l`` in an ordered
   dictionary (``irreps``, ``degrees``, ``rep[l]``), so that backbones producing
   ``l >= 2`` need not be projected.  ``scalar`` and ``vector`` remain available

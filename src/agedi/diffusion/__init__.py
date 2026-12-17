@@ -9,6 +9,7 @@ from .novelty import (
     structure_features,
 )
 from .samplers import (
+    AncestralSampler,
     EulerMaruyamaSampler,
     ForcefieldCorrectorSampler,
     HeunODESampler,
@@ -30,6 +31,7 @@ __all__ = [
     "novelty_guidance_step",
     "resolve_novelty_config",
     "Sampler",
+    "AncestralSampler",
     "EulerMaruyamaSampler",
     "PredictorCorrectorSampler",
     "HeunSampler",
