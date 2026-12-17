@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **MatterGen weights** — `load_mattergen` and `agedi convert-mattergen` load the
+  published unconditional MatterGen models, for sampling or as the starting point of
+  training. The network is a port of MatterGen's (MIT licence) and gives the same
+  outputs; MatterGen itself is not needed. `LogLinearNoiseSchedule` is MatterGen's
+  schedule for the `Types` noiser.
 - **Per-modality masks** — `AtomsGraph.mask_pos` and `AtomsGraph.mask_x` freeze
   positions and elements independently, so an atom can have a fixed position
   and a generated element, or the reverse. `mask` still freezes both, with

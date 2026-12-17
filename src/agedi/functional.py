@@ -9,11 +9,13 @@ from functools import wraps
 from threading import RLock
 
 from agedi.api import (  # noqa: F401
+    convert_mattergen,
     create_dataset,
     create_diffusion,
     create_trainer,
     inpaint,
     load_diffusion,
+    load_mattergen,
     predict,
     register_model,
     relax,
@@ -53,12 +55,14 @@ def train_from_config(*args, **kwargs):
 
 
 __all__ = [
+    "convert_mattergen",
     "create_dataset",
     "create_diffusion",
     "create_trainer",
     "_build_type_map_from_data",
     "inpaint",
     "load_diffusion",
+    "load_mattergen",
     "predict",
     "register_model",
     "relax",

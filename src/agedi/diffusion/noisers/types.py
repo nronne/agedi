@@ -99,6 +99,38 @@ class NoiseSchedule:
         return self.beta_min ** (1 - time) * self.beta_max**time
 
 
+class LogLinearNoiseSchedule(NoiseSchedule):
+    r"""Schedule under which a fraction ``(1 - eps) * t`` of the elements is masked.
+
+    The total noise is :math:`\sigma(t) = -\log(1 - (1 - \epsilon) t)`.  This is the
+    schedule of MatterGen, up to *eps*, which keeps the noise finite at t=1.
+
+    Parameters
+    ----------
+    eps : float
+        Fraction of the elements that is still unmasked at t=1.
+    """
+
+    def __init__(self, eps: float = 1e-3) -> None:
+        """Initialise the schedule."""
+        self.eps = eps
+
+    def get_hparams(self) -> Dict:
+        """Return hyperparameters sufficient to reconstruct this noise schedule."""
+        return {
+            "_target_": f"{type(self).__module__}.{type(self).__qualname__}",
+            "eps": self.eps,
+        }
+
+    def rate_noise(self, time: torch.Tensor) -> torch.Tensor:
+        """Return the time derivative of the total noise."""
+        return (1 - self.eps) / (1 - (1 - self.eps) * time)
+
+    def total_noise(self, time: torch.Tensor) -> torch.Tensor:
+        """Return the total noise at *time*."""
+        return -torch.log1p(-(1 - self.eps) * time)
+
+
 class Transition:
     """Placeholder class for transition matrix representations."""
 

@@ -10,6 +10,8 @@ from .dataset import create_dataset as create_dataset
 from .diffusion import create_diffusion as create_diffusion
 from .diffusion import load_diffusion as load_diffusion
 from .inpainting import inpaint as inpaint
+from .mattergen import convert_mattergen as convert_mattergen
+from .mattergen import load_mattergen as load_mattergen
 from .prediction import predict as predict
 from .relaxation import relax as relax
 from .sampling import sample as sample
@@ -19,10 +21,12 @@ from .training import train_from_atoms as train_from_atoms
 from .training import train_from_config as train_from_config
 
 __all__ = [
+    "convert_mattergen",
     "create_dataset",
     "create_diffusion",
     "create_trainer",
     "load_diffusion",
+    "load_mattergen",
     "inpaint",
     "predict",
     "register_model",
