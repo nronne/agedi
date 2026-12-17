@@ -19,7 +19,8 @@ from agedi.models.graph_heads import to_fractional
 from agedi.models.graph_translator import CELL, IDX_M
 
 BACKBONES = ["GemNet", "CSPNet"]
-if importlib.util.find_spec("mace") is not None:
+# The directory tests/models/mace can pass for the package, but has no origin.
+if getattr(importlib.util.find_spec("mace"), "origin", None) is not None:
     BACKBONES.append("MACE")
 needs_mace = pytest.mark.skipif("MACE" not in BACKBONES, reason="needs mace-torch")
 
