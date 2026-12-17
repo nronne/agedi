@@ -4,6 +4,7 @@ This module provides:
 - :class:`ForcefieldGuidanceConfig` – configuration dataclass.
 - :class:`LBFGSStepSizer` – per-graph L-BFGS step-size adapter.
 - :class:`BatchedLBFGSStepSizer` – batched wrapper around :class:`LBFGSStepSizer`.
+- :func:`predict_forces` – force-field call on a structure that is being generated.
 - :func:`force_field_guidance_step` – one guidance step (module-level).
 - :func:`post_diffusion_relaxation_step` – post-diffusion relaxation (module-level).
 - :func:`max_force_per_graph` – per-structure convergence measure.
@@ -13,11 +14,14 @@ from __future__ import annotations
 
 import dataclasses
 from collections import deque
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
 
 import torch
 
 from agedi.data import AtomsGraph
+
+if TYPE_CHECKING:
+    from agedi.diffusion.noisers import Noiser
 
 
 def minimum_image(
@@ -447,6 +451,46 @@ def reassert_known_positions(batch: AtomsGraph, pre_wrap_pos: torch.Tensor) -> N
     known = ~batch.inpaint_mask
     select = known.view(-1, *([1] * (batch.pos.dim() - 1)))
     batch.pos = torch.where(select, pre_wrap_pos, batch.pos)
+
+
+def predict_forces(
+    batch: AtomsGraph,
+    regressor_model: Callable[[AtomsGraph], AtomsGraph],
+    noisers: Sequence["Noiser"],
+    last: bool,
+) -> AtomsGraph:
+    """Evaluate the force field on a structure of the reverse diffusion.
+
+    The force field is trained on atomic numbers, but until the last step the elements
+    are indices of the ``type_map``.  It gets the atomic numbers for the duration of
+    the call, with 0 for atoms whose element is still masked.
+
+    Parameters
+    ----------
+    batch : AtomsGraph
+        The structures.
+    regressor_model : callable
+        The force field.
+    noisers : sequence of Noiser
+        The noisers of the diffusion model.
+    last : bool
+        Whether the last step was taken, after which *batch* has atomic numbers.
+
+    Returns
+    -------
+    AtomsGraph
+        The batch with the predictions and its original elements.
+    """
+    encoded = {}
+    if not last:
+        for noiser in noisers:
+            if hasattr(noiser, "decode_types"):
+                encoded[noiser.key] = batch[noiser.key]
+                batch[noiser.key] = noiser.decode_types(batch[noiser.key])
+    batch = regressor_model(batch)
+    for key, value in encoded.items():
+        batch[key] = value
+    return batch
 
 
 def force_field_guidance_step(

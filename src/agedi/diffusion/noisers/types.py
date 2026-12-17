@@ -220,6 +220,15 @@ class Types(Noiser):
             )
         return self._lookup(self._atomic_to_compact, numbers)
 
+    def decode_types(self, types: torch.Tensor) -> torch.Tensor:
+        """Convert the indices this noiser diffuses over to atomic numbers.
+
+        The inverse of :meth:`encode_types`; masked atoms become 0.
+        """
+        if self._type_map is None:
+            return types
+        return self._lookup(self._type_map_tensor, types)
+
     @staticmethod
     def _lookup(table: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
         """Index *table* on the device of *index*.
@@ -354,10 +363,9 @@ class Types(Noiser):
 
         batch[self.key] = new_types
 
-        if last and self._type_map is not None:
-            # Convert compact indices back to atomic numbers so that
-            # batch.to_atoms() produces valid ASE Atoms objects.
-            batch[self.key] = self._lookup(self._type_map_tensor, new_types)
+        if last:
+            # Atomic numbers, so that batch.to_atoms() produces valid ASE Atoms objects.
+            batch[self.key] = self.decode_types(new_types)
 
         return batch
 

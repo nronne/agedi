@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as properties for ``l = 0`` and ``l = 1``.
 
 ### Fixed
+- **Force-field guidance and `ffpc` with a `type_map`** passed the indices of the
+  `type_map` to the force field, which is trained on atomic numbers: for a model of Na
+  and Cl it saw H and He.  Only the last step was right.
 - **Samplers with a `type_map`**: `pc`, `ffpc`, `ddim` and `heun_ode` converted the
   elements to atomic numbers before the last score evaluation, which raised an error
   on the CPU and gave atoms without element on Apple GPUs.

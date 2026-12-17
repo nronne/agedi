@@ -28,6 +28,7 @@ from .guidance import (
     force_field_guidance_step,
     max_force_per_graph,
     post_diffusion_relaxation_step,
+    predict_forces,
     reassert_known_positions,
 )
 from .novelty import (
@@ -276,7 +277,7 @@ class Diffusion:
         if self.regressor_model is not None and force_field_guidance > 0.0:
             if timings is None:
                 batch = self.force_field_guidance_step(
-                    batch, force_field_guidance * delta_t
+                    batch, force_field_guidance * delta_t, last=last
                 )
                 batch.wrap_positions()
                 batch.update_graph()
@@ -288,6 +289,7 @@ class Diffusion:
                     self.force_field_guidance_step,
                     batch,
                     force_field_guidance * delta_t,
+                    last=last,
                 )
                 self._time_sampling_call(
                     batch.pos.device,
@@ -440,6 +442,7 @@ class Diffusion:
         batch: AtomsGraph,
         scale: float,
         max_step_size: float = 0.1,
+        last: bool = True,
     ) -> AtomsGraph:
         """Apply one force-field guidance step.
 
@@ -451,6 +454,9 @@ class Diffusion:
             Base scale of the force field guidance.
         max_step_size : float, optional
             Maximum allowed step size magnitude.
+        last : bool, optional
+            Whether *batch* has atomic numbers, as after the last step and by default.
+            Otherwise its elements are indices of the ``type_map``.
 
         Returns
         -------
@@ -459,7 +465,9 @@ class Diffusion:
         """
         return force_field_guidance_step(
             batch,
-            self.regressor_model,
+            None
+            if self.regressor_model is None
+            else lambda b: predict_forces(b, self.regressor_model, self.noisers, last),
             self.lbfgs_step_sizer,
             scale=scale,
             zeta=self.zeta,
@@ -1149,6 +1157,7 @@ class Diffusion:
                             self.force_field_guidance_step,
                             batch,
                             force_field_guidance * dt,
+                            last=last_step,
                         )
                         timings.force_field_calls += 1
                         pre_wrap_pos = batch.pos.clone()
@@ -1174,7 +1183,7 @@ class Diffusion:
                             timings.guidance_neighbor_list_rebuilds += 1
                     else:
                         batch = self.force_field_guidance_step(
-                            batch, force_field_guidance * dt
+                            batch, force_field_guidance * dt, last=last_step
                         )
                         pre_wrap_pos = batch.pos.clone()
                         batch.wrap_positions()
