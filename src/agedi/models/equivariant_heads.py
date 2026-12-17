@@ -11,7 +11,6 @@ import torch
 import torch.nn as nn
 
 from agedi.models._e3nn import o3
-from agedi.models.gemnet.gemnet import PolynomialEnvelope, RadialBasis
 from agedi.models.graph_heads import to_fractional
 from agedi.models.graph_translator import (
     CELL,
@@ -24,6 +23,7 @@ from agedi.models.graph_translator import (
     degree_key,
 )
 from agedi.models.head import Head
+from agedi.models.radial import PolynomialEnvelope, RadialBasis
 from agedi.utils.lattice import check_cell_dof
 
 

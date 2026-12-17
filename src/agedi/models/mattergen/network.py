@@ -19,8 +19,6 @@ import torch.nn.functional as F
 from agedi.models.gemnet.gemnet import (
     INV_SQRT_2,
     Dense,
-    PolynomialEnvelope,
-    RadialBasis,
     edge_triplets,
     legendre,
 )
@@ -34,6 +32,7 @@ from agedi.models.graph_translator import (
     Z,
 )
 from agedi.models.mattergen.graph import capped_edges, symmetric_edges
+from agedi.models.radial import PolynomialEnvelope, RadialBasis
 
 #: Key of the network's lattice output, a symmetric matrix per graph.
 LATTICE = "lattice_output"
