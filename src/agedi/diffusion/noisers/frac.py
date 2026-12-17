@@ -166,6 +166,10 @@ class FractionalPositions(PositionsNoiser):
         batch.frac = wrap_unit(mean)
         return batch
 
+    def _after_correction(self, batch: AtomsGraph, x: torch.Tensor) -> torch.Tensor:
+        """Wrap corrected coordinates to the unit cell."""
+        return wrap_unit(x)
+
     def probability_flow_step(
         self, batch: AtomsGraph, delta_t: torch.Tensor
     ) -> AtomsGraph:

@@ -982,7 +982,7 @@ class Diffusion:
         save_corrector_frames : bool, optional
             Also record every Langevin corrector sub-step in the saved
             trajectory.  Only meaningful together with *save_trajectory* and a
-            sampler that runs correctors (``"pc"`` / ``"ffpc"``).  ``False``
+            sampler that runs correctors (``"pc"`` / ``"ffpc"`` / ``"ancestral"``).  ``False``
             (default) records one frame per outer diffusion step.
         t_start : float, optional
             Starting diffusion time.  ``1.0`` (default) runs the full reverse
@@ -1608,7 +1608,7 @@ class Diffusion:
         save_corrector_frames : bool, optional
             Additionally record every Langevin corrector sub-step, giving a
             complete frame-by-frame trajectory.  Requires *save_trajectory* and
-            a sampler that runs correctors (``"pc"`` / ``"ffpc"``, or
+            a sampler that runs correctors (``"pc"`` / ``"ffpc"`` / ``"ancestral"``, or
             ``corrector_steps > 0``).  This multiplies the trajectory length by
             roughly ``corrector_steps``, so it is off by default.
         print_timings : bool, optional

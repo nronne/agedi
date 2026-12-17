@@ -73,8 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   embeddings, before message passing, as GemNet and CSPNet always do.  Their default
   remains the heads, and existing checkpoints load unchanged.
 - **Ancestral sampling** (``--sampler ancestral``) of positions, cell and elements, as
-  in DDPM, D3PM and MatterGen, without the latter's Langevin corrector.
-  ``Noiser.ancestral_step`` implements it for custom noisers.
+  in DDPM, D3PM and MatterGen.  ``Noiser.ancestral_step`` implements it for custom
+  noisers.
+- **MatterGen's Langevin corrector** (``--ancestral_corrector_steps 1``, or
+  ``corrector_steps`` in ``sampler_kwargs``) for the ancestral sampler, acting on
+  positions and cell.  Unlike the corrector of ``pc`` it sets its step size from the
+  norms of noise and score.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 

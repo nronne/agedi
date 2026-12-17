@@ -155,7 +155,7 @@ def sample(
     save_corrector_frames:
         When ``True``, also record every Langevin corrector sub-step, giving a
         complete frame-by-frame trajectory.  Requires ``save_trajectory`` and a
-        sampler that runs correctors (``"pc"`` / ``"ffpc"``).  Multiplies
+        sampler that runs correctors (``"pc"`` / ``"ffpc"`` / ``"ancestral"``).  Multiplies
         trajectory length by roughly the corrector count.  Defaults to
         ``False``.
     """

@@ -166,7 +166,7 @@ Important options:
   (one file per sample rather than only the final structures)
 - ``--save_corrector_frames``: with ``--save_trajectory``, also save every Langevin
   corrector sub-step, giving a complete frame-by-frame record.  Only has an effect
-  with a sampler that runs correctors (``--sampler pc`` or ``ffpc``); multiplies
+  with a sampler that runs correctors (``--sampler pc``, ``ffpc`` or ``ancestral``); multiplies
   trajectory length by roughly the corrector count
 - ``--print_timings``: print a per-stage timing breakdown after each sampling batch
   (useful for profiling GPU bottlenecks)
@@ -191,7 +191,9 @@ Use ``--sampler`` to select the reverse-diffusion algorithm:
      - Euler–Maruyama (explicit alias)
    * - ``ancestral``
      - Ancestral sampling, as in DDPM and MatterGen: samples the previous state given
-       the predicted clean structure; one score evaluation per step
+       the predicted clean structure; one score evaluation per step.
+       ``--ancestral_corrector_steps 1`` adds MatterGen's Langevin corrector, for one
+       more evaluation
    * - ``pc``
      - Predictor-corrector: EM predictor + Langevin corrector steps at t_{i-1}
    * - ``heun``
@@ -211,6 +213,16 @@ Example:
 .. code-block:: console
 
    agedi sample logs/agedi/version_0 -f Pd2O2 --sampler heun --steps 200
+
+To sample like MatterGen, with its Langevin corrector and number of steps:
+
+.. code-block:: console
+
+   agedi sample logs/agedi/version_0 -a train --steps 1000 --eps 0.001 \
+       --sampler ancestral --ancestral_corrector_steps 1
+
+``--ancestral_snr_positions`` (default ``0.4``) and ``--ancestral_snr_cell`` (default
+``0.2``) set the size of the corrector steps.  Elements have no corrector.
 
 Force-field augmented sampling (``ffpc``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

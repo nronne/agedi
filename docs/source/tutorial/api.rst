@@ -286,7 +286,7 @@ reverse-diffusion algorithm:
      - Euler–Maruyama (explicit alias)
    * - ``"ancestral"``
      - Ancestral sampling, as in DDPM and MatterGen: samples the previous state given
-       the predicted clean structure
+       the predicted clean structure.  Optionally with MatterGen's Langevin corrector
    * - ``"pc"``
      - Predictor-corrector: EM predictor + Langevin corrector steps at t_{i-1}
    * - ``"heun"``
@@ -312,6 +312,21 @@ Additional keyword arguments are passed via ``sampler_kwargs``:
        sampler="pc",
        sampler_kwargs=dict(corrector_steps=3, corrector_step_size=1e-3),
    )
+
+The sampler of MatterGen takes a Langevin corrector step before every ancestral step,
+for positions and cell but not elements:
+
+.. code-block:: python
+
+   structures = sample(
+       diffusion, n_samples=10, n_atoms="train", steps=1000, eps=1e-3,
+       sampler="ancestral",
+       sampler_kwargs=dict(corrector_steps=1, snr_positions=0.4, snr_cell=0.2),
+   )
+
+It sets its step size from the ratio of the norms of noise and score, averaged over the
+batch.  The corrector of ``"pc"`` is different: it runs after the predictor, has a fixed
+step size, takes steps of the reverse SDE, and also changes elements.
 
 You can also pass a :class:`~agedi.diffusion.samplers.Sampler` instance
 directly instead of a string alias:

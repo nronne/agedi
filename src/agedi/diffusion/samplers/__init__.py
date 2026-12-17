@@ -13,6 +13,7 @@ Available samplers
 :class:`AncestralSampler`
     Samples the previous state given the predicted clean structure, as DDPM and
     MatterGen do.  One score call per step.  String alias: ``"ancestral"``.
+    With ``corrector_steps=1`` it also takes MatterGen's Langevin corrector steps.
 
 :class:`PredictorCorrectorSampler`
     EM predictor followed by ``N`` Langevin corrector steps at the new noise
@@ -74,7 +75,16 @@ Sampler.register(
 
 Sampler.register(
     "ancestral",
-    lambda score_fn, noisers, **kw: AncestralSampler(score_fn, noisers),
+    lambda score_fn, noisers, corrector_steps=0, snr_positions=0.4, snr_cell=0.2,
+    max_step_size=1e6, **kw:
+    AncestralSampler(
+        score_fn,
+        noisers,
+        corrector_steps=corrector_steps,
+        snr_positions=snr_positions,
+        snr_cell=snr_cell,
+        max_step_size=max_step_size,
+    ),
 )
 
 Sampler.register(

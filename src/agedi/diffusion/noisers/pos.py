@@ -287,21 +287,60 @@ class PositionsNoiser(Noiser):
         Does not depend on ``denoising_step``.
         """
         t = batch.time
-        output = batch[self.key + "_score"]
-        output = torch.where(torch.isnan(output), torch.zeros_like(output), output)
-        sigma = torch.sqrt(self.sde.var(t))
-        if self.prediction_type == "epsilon":
-            score = -output / torch.where(sigma > 0, sigma, torch.ones_like(sigma))
-        else:
-            # The loss |noise + var * output|^2 makes the output the score / sigma.
-            score = sigma * output
-
         mean, std = self.sde.reverse_transition(
-            batch[self.key], score, t, self._earlier_time(t, delta_t)
+            batch[self.key], self._score(batch), t, self._earlier_time(t, delta_t)
         )
         new_pos = mean if last else self.distribution.get_callable(batch)(mean, std)
         setattr(batch, self.key, self._confine(batch, new_pos))
         return batch
+
+    def _score(self, batch: AtomsGraph) -> torch.Tensor:
+        """Return the score of the positions from the network output."""
+        output = batch[self.key + "_score"]
+        output = torch.where(torch.isnan(output), torch.zeros_like(output), output)
+        sigma = torch.sqrt(self.sde.var(batch.time))
+        if self.prediction_type == "epsilon":
+            return -output / torch.where(sigma > 0, sigma, torch.ones_like(sigma))
+        # The loss |noise + var * output|^2 makes the output the score / sigma.
+        return sigma * output
+
+    def langevin_correction(
+        self,
+        batch: AtomsGraph,
+        delta_t: torch.Tensor,
+        snr: float,
+        max_step_size: float = 1e6,
+    ) -> AtomsGraph:
+        """See :meth:`~agedi.diffusion.noisers.Noiser.langevin_correction`.
+
+        Frozen atoms do not move and do not count towards the norms.
+        """
+        x = getattr(batch, self.key)
+        mobile = ~batch.get_mask(self.key).view(-1, 1)
+        score = self._score(batch) * mobile
+        w = self.distribution.get_callable(batch)
+        truncated = isinstance(self.distribution, TruncatedNormal)
+        if truncated:
+            noise = torch.randn_like(x) * mobile
+        else:
+            # Not plain normal noise for distributions that fix the center of mass.
+            noise = w(torch.zeros_like(x), torch.ones_like(x)) * mobile
+
+        def square(v: torch.Tensor) -> torch.Tensor:
+            out = v.new_zeros(batch.n_atoms.numel())
+            return out.index_add_(0, batch.batch, v.square().sum(-1))
+
+        step = self._langevin_step_size(square(score), square(noise), snr, max_step_size)
+        t = batch.time
+        step = step * self.sde.signal_ratio(t, self._earlier_time(t, delta_t))
+        mean, std = x + step * score, torch.sqrt(2 * step) * mobile
+        x = w(mean, std) if truncated else mean + std * noise
+        setattr(batch, self.key, self._after_correction(batch, x))
+        return batch
+
+    def _after_correction(self, batch: AtomsGraph, x: torch.Tensor) -> torch.Tensor:
+        """Bring corrected coordinates back to their domain."""
+        return self._confine(batch, x)
 
     def _confine(self, batch: AtomsGraph, new_pos: torch.Tensor) -> torch.Tensor:
         """Clamp mobile atoms to the confinement of their structure, if it has one."""

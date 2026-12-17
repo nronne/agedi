@@ -287,6 +287,43 @@ class Cell(Noiser):
         batch.cell = self._decode(batch, values, cell).reshape(-1, 3)
         return batch
 
+    def langevin_correction(
+        self,
+        batch: AtomsGraph,
+        delta_t: torch.Tensor,
+        snr: float,
+        max_step_size: float = 1e6,
+    ) -> AtomsGraph:
+        """See :meth:`~agedi.diffusion.noisers.Noiser.langevin_correction`.
+
+        As in MatterGen, the score and the step size refer to the cell in Å, the norms
+        run over all entries of the matrix, and the result is replaced by the
+        symmetric positive form of the cell it describes.
+        """
+        if self.is_frozen:
+            return batch
+        rows, cols = free_components(self.dof)
+        cell = self._cells(batch)
+        t = self._graph_time(batch, batch.time)
+        scale = self.relative_std * self._limit(batch)
+        # Cells of structures whose atoms are all frozen stay.
+        mobile = t > 0
+        score = self._score(batch, t) / scale * mobile
+        w = self.distribution.get_callable(batch)
+        noise = w(torch.zeros_like(score), torch.ones_like(score)) * mobile
+
+        # Off-diagonal entries appear twice in the matrix.
+        weight = score.new_tensor([1.0 if i == j else 2.0 for i, j in zip(rows, cols)])
+        step = self._langevin_step_size(
+            (weight * score**2).sum(-1), (weight * noise**2).sum(-1), snr, max_step_size
+        )
+        step = step * self.sde.signal_ratio(t, self._earlier_time(t, delta_t))
+        values = self._encode(batch, cell)
+        values = values + (step * score + torch.sqrt(2 * step) * noise) / scale
+        corrected, _ = symmetrize_cell(self._decode(batch, values, cell), self.dof)
+        batch.cell = torch.where(mobile.view(-1, 1, 1), corrected, cell).reshape(-1, 3)
+        return batch
+
     def probability_flow_step(
         self, batch: AtomsGraph, delta_t: torch.Tensor
     ) -> AtomsGraph:

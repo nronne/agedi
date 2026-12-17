@@ -43,6 +43,14 @@ click.rich_click.OPTION_GROUPS.update(
                 ],
             },
             {
+                "name": "Ancestral Sampler Options",
+                "options": [
+                    "--ancestral_corrector_steps",
+                    "--ancestral_snr_positions",
+                    "--ancestral_snr_cell",
+                ],
+            },
+            {
                 "name": "FFPC Sampler Options",
                 "options": [
                     "--ffpc_corrector_steps",
@@ -129,6 +137,27 @@ def _parse_n_atoms(ctx, param, value):
     ),
 )
 @click.option(
+    "--ancestral_corrector_steps",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Langevin steps before each step of the ancestral sampler; MatterGen uses 1 (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_positions",
+    type=float,
+    default=0.4,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the positions (ancestral only).",
+)
+@click.option(
+    "--ancestral_snr_cell",
+    type=float,
+    default=0.2,
+    show_default=True,
+    help="Signal-to-noise ratio of these Langevin steps for the cell (ancestral only).",
+)
+@click.option(
     "--ffpc_corrector_steps",
     type=int,
     default=1,
@@ -208,7 +237,7 @@ def _parse_n_atoms(ctx, param, value):
     help=(
         "Also save every Langevin corrector sub-step in the trajectory, giving a "
         "complete frame-by-frame record. Requires --save_trajectory and a sampler "
-        "with correctors (--sampler pc or ffpc). Multiplies trajectory length by "
+        "with correctors (--sampler pc, ffpc or ancestral). Multiplies trajectory length by "
         "roughly the corrector count."
     ),
 )
@@ -257,7 +286,13 @@ def sample(path: str, **kwargs) -> None:
 
     _sampler = kwargs["sampler"]
     _sampler_kwargs = None
-    if _sampler == "ffpc":
+    if _sampler == "ancestral":
+        _sampler_kwargs = dict(
+            corrector_steps=kwargs["ancestral_corrector_steps"],
+            snr_positions=kwargs["ancestral_snr_positions"],
+            snr_cell=kwargs["ancestral_snr_cell"],
+        )
+    elif _sampler == "ffpc":
         _sampler_kwargs = dict(
             corrector_steps=kwargs["ffpc_corrector_steps"],
             corrector_step_size=kwargs["ffpc_corrector_step_size"],

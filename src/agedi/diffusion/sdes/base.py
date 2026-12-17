@@ -221,6 +221,10 @@ class SDE(ABC):
         sigma = torch.sqrt(torch.clamp(var, min=0.0))
         return w(a * x, sigma)
 
+    def signal_ratio(self, t: torch.Tensor, t_earlier: torch.Tensor) -> torch.Tensor:
+        """Squared ratio of the means at *t* and *t_earlier*, DDPM's alpha."""
+        return (self.mean(t) / self.mean(t_earlier)) ** 2
+
     def reverse_transition(
         self,
         x: torch.Tensor,
