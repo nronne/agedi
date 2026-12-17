@@ -14,6 +14,7 @@ structure generators from ASE datasets.
    installation
    concepts
    variable_cell
+   mattergen
    tutorial/tutorial
    troubleshooting
    references

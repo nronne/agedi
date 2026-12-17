@@ -13,10 +13,12 @@ from .diffusion import (
     InpaintingSampler as InpaintingSampler,
 )
 from .functional import (
+    convert_mattergen as convert_mattergen,
     create_dataset as create_dataset,
     create_diffusion as create_diffusion,
     create_trainer as create_trainer,
     load_diffusion as load_diffusion,
+    load_mattergen as load_mattergen,
     inpaint as inpaint,
     predict as predict,
     register_model as register_model,
@@ -40,6 +42,7 @@ __all__ = [
     "ProbabilityFlowODESampler",
     "HeunODESampler",
     "ForcefieldCorrectorSampler",
+    "convert_mattergen",
     "create_diffusion",
     "create_dataset",
     "create_trainer",
@@ -48,6 +51,7 @@ __all__ = [
     "train_from_atoms",
     "train_from_config",
     "load_diffusion",
+    "load_mattergen",
     "inpaint",
     "predict",
     "relax",
