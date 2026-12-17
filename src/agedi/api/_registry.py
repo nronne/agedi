@@ -511,8 +511,7 @@ def _build_equivariant_heads(
     heads: Sequence[Union[str, "Noiser"]],
     model: str,
     representation: "torch.nn.Module",
-    positions: type,
-    types: type,
+    module: "ModuleType",
     conditioning_dim: int,
     hidden_dim: int,
     n_rbf: int,
@@ -527,8 +526,9 @@ def _build_equivariant_heads(
         Name of the backbone, for the error message.
     representation : nn.Module
         The backbone.
-    positions, types : type
-        Subclasses of the heads in :mod:`agedi.models.equivariant_heads`.
+    module : module
+        The subpackage of the backbone, which has a subclass of every head in
+        :mod:`agedi.models.equivariant_heads`.
     conditioning_dim : int
         Total size of the conditionings, which are appended to the scalars.
     hidden_dim, n_rbf : int
@@ -545,12 +545,15 @@ def _build_equivariant_heads(
         "hidden_dim": hidden_dim,
         "cutoff": representation.cutoff,
         "n_rbf": n_rbf,
+        "bound_sums": _generates_cell(heads),
     }
     return _build_heads(
         heads,
         model,
-        positions=lambda: positions(**kwargs),
-        types=lambda n_classes: types(n_classes=n_classes, **kwargs),
+        positions=lambda: module.PositionsScore(**kwargs),
+        types=lambda n_classes: module.TypesScore(n_classes=n_classes, **kwargs),
+        fractional=lambda: module.FractionalPositionsScore(**kwargs),
+        cell=lambda dof: module.CellScore(dof=dof, **kwargs),
     )
 
 
@@ -645,9 +648,9 @@ def _mace_factory(
     n_rbf: int,
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the MACE score model backend (randomly initialised)."""
-    from agedi.models.mace import MACE, MACETranslator, PositionsScore, TypesScore
+    from agedi.models import mace
 
-    representation = MACE(
+    representation = mace.MACE(
         n_atom_basis=feature_size,
         n_interactions=n_blocks,
         cutoff=cutoff,
@@ -657,13 +660,12 @@ def _mace_factory(
         heads,
         "MACE",
         representation,
-        PositionsScore,
-        TypesScore,
+        mace,
         conditioning_dim=head_dim - feature_size,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )
-    return MACETranslator(), representation, built
+    return mace.MACETranslator(), representation, built
 
 
 register_model("MACE", _mace_factory)
@@ -703,11 +705,11 @@ def uma_factory(
     """
     import os
 
-    from agedi.models.uma import UMA, PositionsScore, TypesScore, UMATranslator
+    from agedi.models import uma
 
     if checkpoint is None:
         checkpoint = os.environ.get("AGEDI_UMA_CHECKPOINT", "uma-s-1p2p1")
-    representation = UMA.from_checkpoint(
+    representation = uma.UMA.from_checkpoint(
         checkpoint, task=task, trainable=trainable
     )
     if cutoff != representation.cutoff:
@@ -720,13 +722,12 @@ def uma_factory(
         heads,
         "UMA",
         representation,
-        PositionsScore,
-        TypesScore,
+        uma,
         conditioning_dim=head_dim - feature_size,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )
-    translator = UMATranslator(type_map=next((m for m in type_maps if m), None))
+    translator = uma.UMATranslator(type_map=next((m for m in type_maps if m), None))
     return translator, representation, built
 
 

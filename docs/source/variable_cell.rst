@@ -94,7 +94,7 @@ because the paper does not state them.
      - GemNet-dT
      - By default PaiNN with normalised features.  Without normalisation,
        training diverges on the dense cells that the diffusion visits.  Models
-       with a fixed cell keep plain PaiNN.  For GemNet-dT and CSPNet see
+       with a fixed cell keep plain PaiNN.  For the others see
        `Other backbones`_
    * - Cell score
      - Learned scalar per edge times the outer product of its direction, from
@@ -129,8 +129,8 @@ because the paper does not state them.
 Other backbones
 ---------------
 
-Besides PaiNN, ``--model GemNet`` and ``--model CSPNet`` can generate the cell.
-They use the score heads of the papers they come from.
+All built-in backbones can generate the cell.  GemNet and CSPNet use the score
+heads of the papers they come from, MACE and UMA ones written for AGeDi.
 
 **GemNet** has the heads of MatterGen.  The positions score is the sum of direct
 edge forces, converted to fractional coordinates.  The cell score is the one in the
@@ -155,7 +155,20 @@ noise of AGeDi's cell is symmetric and relative to its size, unlike DiffCSP's.  
 head therefore returns the symmetric part, for the cell divided by
 :math:`n^{1/3}`.
 
-MACE and UMA do not have these heads yet.
+**MACE and UMA** have heads modelled on the direct prediction of forces and
+stresses, with one more round of message passing on the features of all degrees.
+The positions score is converted to fractional coordinates in the same way as for
+GemNet.  The cell score is the sum of
+
+- the mean over the atoms of a symmetric tensor, made from degree-two features and
+  a scalar trace, and
+- :math:`a I + b S + c S^2 / \sqrt{1 + |S|^2}`, with the symmetric cell :math:`S`
+  divided by :math:`n^{1/3}` and learned functions *a*, *b* and *c* of the structure.
+  Through this term the score also pulls back cells in which no atoms are within the
+  cutoff.
+
+The pretrained UMA trunk has never seen structures as distorted as those that the
+diffusion of the cell visits.
 
 Limitations
 -----------

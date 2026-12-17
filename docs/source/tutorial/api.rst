@@ -713,10 +713,10 @@ backends.
    * - MACE, UMA
      - Direct-force message passing on all degrees
      - Message passing on all degrees
-     - None
+     - Message passing on all degrees, and the cell itself
      - In the heads
 
-Backends with a cell head also support the ``FractionalPositions`` noiser.  See
+All of them also have a head for the ``FractionalPositions`` noiser.  See
 :doc:`/variable_cell` for details.
 
 You can register

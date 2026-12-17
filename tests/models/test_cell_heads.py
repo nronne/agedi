@@ -1,4 +1,9 @@
-"""Fractional-position and cell heads of GemNet (MatterGen) and CSPNet (DiffCSP)."""
+"""Fractional-position and cell heads of GemNet, CSPNet and MACE.
+
+Those of UMA are tested with its other heads, as they need another environment.
+"""
+
+import importlib.util
 
 import numpy as np
 import pytest
@@ -13,17 +18,26 @@ from agedi.models.gemnet import GemNet
 from agedi.models.graph_heads import to_fractional
 from agedi.models.graph_translator import CELL, IDX_M
 
-BACKBONES = ("GemNet", "CSPNet")
+BACKBONES = ["GemNet", "CSPNet"]
+if importlib.util.find_spec("mace") is not None:
+    BACKBONES.append("MACE")
+needs_mace = pytest.mark.skipif("MACE" not in BACKBONES, reason="needs mace-torch")
 
 
 def make_model(name, dof="full"):
     torch.manual_seed(0)
     extent = {} if dof == "full" else {"extent_per_atom": 5.0}
-    diffusion = create_diffusion(
-        model=name,
-        noisers=[FractionalPositions(), Cell(dof=dof, **extent), Types()],
-        feature_size=16, n_blocks=2, n_rbf=8, device="cpu",
-    )
+    # e3nn stores its coupling coefficients in the default precision.
+    torch.set_default_dtype(torch.double)
+    try:
+        diffusion = create_diffusion(
+            model=name,
+            noisers=[FractionalPositions(), Cell(dof=dof, **extent), Types()],
+            feature_size=8 if name == "MACE" else 16,
+            n_blocks=2, n_rbf=8, device="cpu",
+        )
+    finally:
+        torch.set_default_dtype(torch.float)
     model = diffusion.score_model.double()
     torch.nn.init.normal_(model.heads[2].net.weight)
     return model
@@ -69,8 +83,13 @@ def test_fractional_score_is_invariant_to_rotation(name):
     torch.testing.assert_close(actual, expected, atol=1e-8, rtol=1e-6)
 
 
-def test_gemnet_cell_score_rotates_with_the_structure():
-    model, q = make_model("GemNet"), rotation()
+@pytest.mark.parametrize("name", [name for name in BACKBONES if name != "CSPNet"])
+def test_cell_score_rotates_with_the_structure(name):
+    model, q = make_model(name), rotation()
+    if name == "MACE":
+        # Its other term, a function of the cell, needs the cell to be symmetric.
+        torch.nn.init.zeros_(model.heads[1].cell_net[-1].weight)
+        torch.nn.init.zeros_(model.heads[1].cell_net[-1].bias)
     expected = run(model, structures()).cell_score
     actual = run(model, structures(q.numpy())).cell_score
     torch.testing.assert_close(actual, q.T @ expected @ q, atol=1e-8, rtol=1e-6)
@@ -118,7 +137,9 @@ def test_every_parameter_is_trained(name):
     model = make_model(name)
     out = run(model, structures())
     sum(out[f"{key}_score"].square().sum() for key in ("frac", "cell", "x")).backward()
-    unused = [n for n, p in model.named_parameters() if p.grad is None or not p.grad.any()]
+    # MACE has weights for every element, also for those that do not occur here.
+    parameters = (model.heads if name == "MACE" else model).named_parameters()
+    unused = [n for n, p in parameters if p.grad is None or not p.grad.any()]
     assert unused == []
 
 
@@ -228,3 +249,52 @@ def test_train_save_load_sample(tmp_path, monkeypatch, name, dof):
             assert set(atoms.numbers) <= {6, 8}
             if dof == "inplane":
                 np.testing.assert_allclose(atoms.cell[2], [0, 0, 12.0], rtol=1e-6)
+
+
+@needs_mace
+def test_equivariant_cell_score_restores_cells_beyond_the_cutoff():
+    """Where no atoms interact, the score must still depend on the cell."""
+    model = make_model("MACE")
+    scores = []
+    for side in (20.0, 40.0):
+        out = run(model, [Atoms("Cu", cell=[side, side, side + 5], pbc=True)])
+        assert out.edge_index.shape[1] == 0
+        scores.append(out.cell_score[0])
+    assert (scores[0] - scores[1]).abs().max() > 1e-2
+    assert (scores[0][0, 0] - scores[0][2, 2]).abs() > 1e-3
+
+
+@needs_mace
+def test_equivariant_cell_score_follows_a_permutation_of_the_axes():
+    """Exchanging the axes keeps the cell symmetric, so both terms must follow."""
+    model, p = make_model("MACE"), torch.eye(3, dtype=torch.double)[[1, 2, 0]]
+    permuted = structures()
+    for a in permuted:
+        a.positions = a.positions @ p.numpy()
+        a.cell = p.numpy().T @ np.array(a.cell) @ p.numpy()
+    expected = p.T @ run(model, structures()).cell_score @ p
+    actual = run(model, permuted).cell_score
+    torch.testing.assert_close(actual, expected, atol=1e-8, rtol=1e-6)
+
+
+@needs_mace
+def test_equivariant_cell_score_contains_the_edge_tensors():
+    """Degree two becomes ``r r^T - 1/3``, in the components of the cell."""
+    from agedi.models._e3nn import o3
+
+    head = make_model("MACE").heads[1]
+    r = torch.nn.functional.normalize(torch.randn(3, dtype=torch.double), dim=0)
+    y = o3.spherical_harmonics(2, r, normalize=False, normalization="component")
+    matrix = torch.einsum("m,abm->ab", y / 5**0.5, head._to_matrix)
+    expected = torch.outer(r, r) - torch.eye(3, dtype=torch.double) / 3
+    torch.testing.assert_close(matrix, expected, atol=1e-7, rtol=1e-6)
+
+
+@needs_mace
+def test_equivariant_inplane_cell_score_ignores_the_vacuum():
+    model = make_model("MACE", "inplane")
+    scores = []
+    for height in (20.0, 30.0):
+        atoms = Atoms("CC", positions=[[0, 0, 9], [1.2, 1, 9.5]], cell=[3, 4, height], pbc=True)
+        scores.append(run(model, [atoms]).cell_score[0, :2, :2])
+    torch.testing.assert_close(scores[0], scores[1], atol=1e-8, rtol=1e-6)

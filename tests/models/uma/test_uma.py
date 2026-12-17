@@ -244,3 +244,48 @@ def test_other_cutoff_is_rejected(checkpoint):
 def test_unknown_task_is_rejected(checkpoint):
     with pytest.raises(ValueError, match="task"):
         UMA.from_checkpoint(checkpoint[0], task="nope")
+
+
+@pytest.mark.parametrize("trainable", [True, False])
+def test_cell_and_fractional_heads(checkpoint, trainable):
+    from agedi.diffusion.noisers import Cell, FractionalPositions, Types
+
+    torch.manual_seed(0)
+    conditioning = TimeConditioning()
+    register_model("tiny", partial(uma_factory, checkpoint=checkpoint[0], trainable=trainable))
+    torch.set_default_dtype(torch.double)
+    try:
+        translator, representation, heads = _build_score_components(
+            "tiny", 5.0, [FractionalPositions(), Cell(), Types()], 8, 2,
+            8 + conditioning.output_dim, 30,
+        )
+    finally:
+        torch.set_default_dtype(torch.float)
+    model = ScoreModel(translator, representation, [conditioning], heads).double()
+    torch.nn.init.normal_(model.heads[2].net.weight)
+    # The term that is a function of the cell needs a symmetric cell, which a rotated
+    # structure does not have; leave it out of the comparison.
+    cell_net = model.heads[1].cell_net
+    original = cell_net[-1].weight.data.clone(), cell_net[-1].bias.data.clone()
+    torch.nn.init.zeros_(cell_net[-1].weight)
+    torch.nn.init.zeros_(cell_net[-1].bias)
+
+    q, _ = torch.linalg.qr(torch.randn(3, 3, dtype=torch.double))
+    q = q * torch.det(q).sign()
+    rotated = structures()
+    for a in rotated:
+        a.set_cell(a.cell.array @ q.numpy(), scale_atoms=True)
+    out, out_rotated = model(to_batch(structures())), model(to_batch(rotated))
+    assert out.cell_score.shape == (2, 3, 3) and out.cell_score.abs().max() > 1e-3
+    for key, expected in (
+        ("frac_score", out.frac_score),
+        ("cell_score", q.T @ out.cell_score @ q),
+        ("x_score", out.x_score),
+    ):
+        torch.testing.assert_close(out_rotated[key], expected, atol=1e-6, rtol=1e-6)
+
+    cell_net[-1].weight.data, cell_net[-1].bias.data = original
+    out = model(to_batch(structures()))
+    sum(out[f"{key}_score"].square().sum() for key in ("frac", "cell", "x")).backward()
+    assert all(p.grad is not None and p.grad.any() for p in model.heads.parameters())
+    assert any(p.grad is not None for p in model.representation.parameters()) == trainable

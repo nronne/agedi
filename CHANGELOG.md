@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ``FractionalPositions`` and ``Cell`` noisers, with the score heads of MatterGen
   and DiffCSP respectively.  Dense and nearly flat cells are handled differently
   from MatterGen, see the documentation.
+- **Cell generation with MACE and UMA**, with heads that read the features of every
+  degree.  The cell head also sees the cell itself.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 
