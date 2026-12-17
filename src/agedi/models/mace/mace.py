@@ -30,6 +30,7 @@ from agedi.models.graph_translator import (
     Z,
     degree_key,
 )
+from agedi.models.input_conditioning import InputConditioning
 
 _FLAG = "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"
 _flag_before = os.environ.get(_FLAG)
@@ -107,6 +108,9 @@ class MACE(nn.Module):
         Typical number of neighbours, by which messages are divided.
     max_z : int
         Number of elements, including index 0 for masked atoms.
+    conditioning_dim : int
+        Total size of the conditionings, such as the diffusion time, that are mixed
+        into the atom embeddings.  With 0 the backbone is not conditioned.
     """
 
     def __init__(
@@ -120,6 +124,7 @@ class MACE(nn.Module):
         correlation: int = 3,
         avg_num_neighbors: float = 30.0,
         max_z: int = 101,
+        conditioning_dim: int = 0,
     ) -> None:
         """Initialise the backbone."""
         super().__init__()
@@ -132,6 +137,7 @@ class MACE(nn.Module):
         self.correlation = correlation
         self.avg_num_neighbors = float(avg_num_neighbors)
         self.max_z = max_z
+        self.conditioning_dim = conditioning_dim
 
         def irreps(lmax: int) -> "o3.Irreps":
             return (
@@ -152,6 +158,8 @@ class MACE(nn.Module):
         self.node_embedding = blocks.LinearNodeEmbeddingBlock(
             irreps_in=elements, irreps_out=irreps(0)
         )
+        if conditioning_dim:
+            self.conditioning = InputConditioning(n_atom_basis, conditioning_dim)
 
         self.interactions = nn.ModuleList()
         self.products = nn.ModuleList()
@@ -202,6 +210,7 @@ class MACE(nn.Module):
             "correlation": self.correlation,
             "avg_num_neighbors": self.avg_num_neighbors,
             "max_z": self.max_z,
+            "conditioning_dim": self.conditioning_dim,
         }
 
     @property
@@ -246,6 +255,8 @@ class MACE(nn.Module):
         edge_feats, cutoff = self.radial_embedding(length, elements, edge_index, None)
 
         h = self.node_embedding(elements)
+        if self.conditioning_dim:
+            h = self.conditioning(h, batch)
         layers = []
         for interaction, product in zip(self.interactions, self.products):
             h, skip = interaction(

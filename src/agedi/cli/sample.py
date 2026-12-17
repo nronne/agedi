@@ -114,12 +114,13 @@ def _parse_n_atoms(ctx, param, value):
 )
 @click.option(
     "--sampler",
-    type=click.Choice(["em", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
+    type=click.Choice(["em", "ancestral", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
     default=None,
     show_default=True,
     help=(
         "Reverse-diffusion sampler. "
         "'em': Euler-Maruyama (default); "
+        "'ancestral': ancestral sampling, as in DDPM and MatterGen; "
         "'pc': predictor-corrector (EM + Langevin corrector); "
         "'heun': 2nd-order stochastic (2 score calls/step); "
         "'ddim': deterministic probability-flow ODE; "

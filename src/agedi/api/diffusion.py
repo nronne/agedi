@@ -26,6 +26,10 @@ def create_diffusion(
     sde: Union[str, "SDE", None] = None,
     conditioning: str = "none",
     conditioning_type: str = "scalar",
+    time_encoding: str = "simple",
+    time_dim: int = 128,
+    time_scale: float = 1000.0,
+    conditioning_input: Optional[str] = None,
     confinement: Optional[Tuple[float, float]] = None,
     force_field: bool = False,
     reference_energies: Optional[Mapping[Union[int, str], float]] = None,
@@ -94,6 +98,22 @@ def create_diffusion(
     conditioning_type : str, optional
         Type of the conditioning module: ``"scalar"`` or ``"integer"``.
         Defaults to ``"scalar"``.
+    time_encoding : str, optional
+        Encoding of the diffusion time.  ``"simple"`` (default) is one sine and one
+        cosine, ``"sinusoidal"`` is
+        :class:`~agedi.models.conditionings.SinusoidalTimeConditioning`, which uses
+        many frequencies.
+    time_dim : int, optional
+        Size of the ``"sinusoidal"`` encoding, an even number.  Defaults to ``128``.
+    time_scale : float, optional
+        Factor on the time in the ``"sinusoidal"`` encoding.  Defaults to ``1000``;
+        MatterGen uses ``1``.
+    conditioning_input : str, optional
+        Where the time and any other conditioning enter the network:
+        ``"backbone"``, at the atom embeddings before message passing, or
+        ``"heads"``, appended to the finished atom features.  Defaults to
+        ``"backbone"`` for GemNet and CSPNet, which have no other option, and to
+        ``"heads"`` for the other models.
     confinement : Tuple[float, float], optional
         Z-direction confinement bounds ``(z_min, z_max)`` in Å.
     force_field : bool, optional
@@ -182,7 +202,13 @@ def create_diffusion(
         "cuda" if torch.cuda.is_available() else "cpu"
     )
 
-    conditioning_modules = _build_conditioning(conditioning, type=conditioning_type)
+    conditioning_modules = _build_conditioning(
+        conditioning,
+        type=conditioning_type,
+        time_encoding=time_encoding,
+        time_dim=time_dim,
+        time_scale=time_scale,
+    )
     head_dim = feature_size + sum(module.output_dim for module in conditioning_modules)
 
     # Resolve the cutoff sentinel.
@@ -208,6 +234,7 @@ def create_diffusion(
         n_blocks,
         head_dim=head_dim,
         n_rbf=n_rbf,
+        conditioning_input=conditioning_input,
     )
 
     score_model = ScoreModel(

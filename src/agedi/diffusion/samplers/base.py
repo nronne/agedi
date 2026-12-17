@@ -43,6 +43,7 @@ class Sampler(abc.ABC):
     Built-in aliases (populated in ``samplers/__init__.py``):
 
     * ``"em"``       — :class:`~agedi.diffusion.samplers.EulerMaruyamaSampler`
+    * ``"ancestral"`` — :class:`~agedi.diffusion.samplers.AncestralSampler`
     * ``"pc"``       — :class:`~agedi.diffusion.samplers.PredictorCorrectorSampler`
     * ``"heun"``     — :class:`~agedi.diffusion.samplers.HeunSampler`
     * ``"ddim"``     — :class:`~agedi.diffusion.samplers.ProbabilityFlowODESampler`

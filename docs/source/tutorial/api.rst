@@ -284,6 +284,9 @@ reverse-diffusion algorithm:
      - Euler–Maruyama (EM): one score evaluation per step
    * - ``"em"``
      - Euler–Maruyama (explicit alias)
+   * - ``"ancestral"``
+     - Ancestral sampling, as in DDPM and MatterGen: samples the previous state given
+       the predicted clean structure
    * - ``"pc"``
      - Predictor-corrector: EM predictor + Langevin corrector steps at t_{i-1}
    * - ``"heun"``
@@ -693,7 +696,7 @@ backends.
    * - Backend
      - Positions
      - Types
-     - Diffusion time enters
+     - Diffusion time enters by default
    * - PaiNN
      - Gated equivariant blocks
      - Linear
@@ -711,6 +714,28 @@ backends.
      - Message passing on all degrees
      - In the heads
 
+With ``conditioning_input="backbone"``, PaiNN, MACE and UMA also take the diffusion
+time, and any other conditioning, at the atom embeddings, so that every message
+depends on it.  The heads then see only the features of the backbone.  For UMA the
+time enters through a map that starts at zero, so training still begins at the
+pretrained model; with ``UMA-frozen`` only this map and the heads are trained.
+Classifier-free guidance evaluates such a backbone twice per step.
+
+``time_encoding="sinusoidal"`` replaces the single sine and cosine of the time by
+``time_dim`` sines and cosines at different frequencies, as in DDPM.  MatterGen does
+not multiply the time by 1000 first; use ``time_scale=1`` for the same encoding:
+
+.. code-block:: python
+
+   diffusion = create_diffusion(
+       model="PaiNN",
+       conditioning_input="backbone",
+       time_encoding="sinusoidal",
+       time_dim=128,
+   )
+
+The options of ``agedi train`` have the same names.
+
 You can register
 your own GNN backbone via :func:`~agedi.functional.register_model`:
 
@@ -723,6 +748,8 @@ your own GNN backbone via :func:`~agedi.functional.register_model`:
        ...
 
    register_model("MyModel", my_factory)
+
+   # A factory with a ``conditioning_input`` argument also supports that option.
 
    # Then use it in create_diffusion / train_from_atoms:
    diffusion = create_diffusion(model="MyModel", ...)

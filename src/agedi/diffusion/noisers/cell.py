@@ -231,22 +231,25 @@ class Cell(Noiser):
         batch.add_batch_attr("cell_noise", noise, type="graph")
         return batch
 
+    def _score(self, batch: AtomsGraph, t: torch.Tensor) -> torch.Tensor:
+        """Return the score of the rescaled components from the network output."""
+        rows, cols = free_components(self.dof)
+        epsilon = batch["cell_score"][:, rows, cols]
+        epsilon = torch.where(torch.isnan(epsilon), torch.zeros_like(epsilon), epsilon)
+        # Correctors also run at t=0, where the variance vanishes.
+        sigma = torch.sqrt(self.sde.var(t))
+        return -epsilon / torch.where(sigma > 0, sigma, torch.ones_like(sigma))
+
     def _step(
         self, batch: AtomsGraph, delta_t: torch.Tensor, score_weight: float, noise: bool
     ) -> AtomsGraph:
         """Reverse step with ``score_weight * g^2 * score - f`` as drift."""
         if self.is_frozen:
             return batch
-        rows, cols = free_components(self.dof)
-        epsilon = batch["cell_score"][:, rows, cols]
-        epsilon = torch.where(torch.isnan(epsilon), torch.zeros_like(epsilon), epsilon)
-
         cell = self._cells(batch)
         values = self._encode(batch, cell)
         t = self._graph_time(batch, batch.time)
-        # Correctors also run at t=0, where the variance vanishes.
-        sigma = torch.sqrt(self.sde.var(t))
-        score = -epsilon / torch.where(sigma > 0, sigma, torch.ones_like(sigma))
+        score = self._score(batch, t)
         g = self.sde.diffusion(t)
 
         values = values + delta_t * (
@@ -263,6 +266,26 @@ class Cell(Noiser):
     ) -> AtomsGraph:
         """Euler-Maruyama step of the reverse SDE; no noise on the last step."""
         return self._step(batch, delta_t, 1.0, noise=not last)
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Ancestral step, see :meth:`~agedi.diffusion.noisers.Noiser.ancestral_step`."""
+        if self.is_frozen:
+            return batch
+        cell = self._cells(batch)
+        t = self._graph_time(batch, batch.time)
+        values, std = self.sde.reverse_transition(
+            self._encode(batch, cell),
+            self._score(batch, t),
+            t,
+            self._earlier_time(t, delta_t),
+        )
+        if not last:
+            w = self.distribution.get_callable(batch)
+            values = w(values, std.expand_as(values))
+        batch.cell = self._decode(batch, values, cell).reshape(-1, 3)
+        return batch
 
     def probability_flow_step(
         self, batch: AtomsGraph, delta_t: torch.Tensor

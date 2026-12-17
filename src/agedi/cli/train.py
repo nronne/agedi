@@ -11,7 +11,7 @@ click.rich_click.OPTION_GROUPS.update(
             },
             {
                 "name": "Diffusion Model Options",
-                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--force_field", "--n_classes"],
+                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--time_encoding", "--time_dim", "--time_scale", "--conditioning_input", "--force_field", "--n_classes"],
             },
             {
                 "name": "Force Field Options",
@@ -163,6 +163,37 @@ _DEFAULT_NOISER = "CellPositions"
     default="scalar",
     show_default=True,
     help="Type of conditioning to use",
+)
+@click.option(
+    "--time_encoding",
+    type=click.Choice(["simple", "sinusoidal"]),
+    default="simple",
+    show_default=True,
+    help="Encoding of the diffusion time: one sine and cosine, or many frequencies",
+)
+@click.option(
+    "--time_dim",
+    type=int,
+    default=128,
+    show_default=True,
+    help="Size of the sinusoidal time encoding",
+)
+@click.option(
+    "--time_scale",
+    type=float,
+    default=1000.0,
+    show_default=True,
+    help="Factor on the time in the sinusoidal encoding (MatterGen uses 1)",
+)
+@click.option(
+    "--conditioning_input",
+    type=click.Choice(["heads", "backbone"]),
+    default=None,
+    help=(
+        "Where the diffusion time and other conditionings enter the network. "
+        "Defaults to 'backbone' for GemNet and CSPNet, which have no other option, "
+        "and to 'heads' for the other models."
+    ),
 )
 @click.option(
     "--force_field",
@@ -461,6 +492,10 @@ def train(**params) -> None:
             sde=params["sde"],
             conditioning=params["conditioning"],
             conditioning_type=params["conditioning_type"],
+            time_encoding=params["time_encoding"],
+            time_dim=params["time_dim"],
+            time_scale=params["time_scale"],
+            conditioning_input=params["conditioning_input"],
             force_field=params["force_field"],
             reference_energies=_parse_reference_energies(params["reference_energies"]),
             force_loss=params["force_loss"],

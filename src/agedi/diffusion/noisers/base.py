@@ -212,6 +212,39 @@ class Noiser(ABC, torch.nn.Module):
         """
         return self._denoise(batch, delta_t, last)
 
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Step from ``batch.time`` to ``batch.time - delta_t`` by ancestral sampling.
+
+        Samples the earlier state given the current one and the clean state that
+        the network predicts, instead of discretising the reverse SDE.  Used by
+        :class:`~agedi.diffusion.samplers.AncestralSampler`.
+
+        Parameters
+        ----------
+        batch : AtomsGraph
+            The structures, with the network output in ``batch[key + "_score"]``.
+        delta_t : torch.Tensor
+            The size of the time step.
+        last : bool
+            Whether this is the last step, which adds no noise.
+
+        Returns
+        -------
+        AtomsGraph
+            The structures at the earlier time.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement ancestral_step(), "
+            "required for sampler='ancestral'."
+        )
+
+    @staticmethod
+    def _earlier_time(time: torch.Tensor, delta_t: torch.Tensor) -> torch.Tensor:
+        """Return ``time - delta_t``, but not less than zero."""
+        return torch.clamp(time - delta_t, min=0.0)
+
     def loss(self, batch: AtomsGraph) -> float:
         """Compute the training loss.
 

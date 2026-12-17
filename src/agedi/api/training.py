@@ -46,6 +46,10 @@ _TRAIN_FROM_ATOMS_KEYS = frozenset(
         "sde",
         "conditioning",
         "conditioning_type",
+        "time_encoding",
+        "time_dim",
+        "time_scale",
+        "conditioning_input",
         "mask",
         "confinement",
         "force_field",
@@ -429,6 +433,10 @@ def train_from_atoms(
     sde: Union[str, "SDE", None] = None,
     conditioning: str = "none",
     conditioning_type: str = "scalar",
+    time_encoding: str = "simple",
+    time_dim: int = 128,
+    time_scale: float = 1000.0,
+    conditioning_input: Optional[str] = None,
     mask: str = "none",
     confinement: Optional[Tuple[float, float]] = None,
     force_field: bool = False,
@@ -504,6 +512,22 @@ def train_from_atoms(
     conditioning_type:
         Type of the conditioning module: ``"scalar"`` (default) or
         ``"integer"``.
+    time_encoding:
+        Encoding of the diffusion time.  ``"simple"`` (default) is one sine and one
+        cosine, ``"sinusoidal"`` is
+        :class:`~agedi.models.conditionings.SinusoidalTimeConditioning`, which uses
+        many frequencies.
+    time_dim:
+        Size of the ``"sinusoidal"`` encoding, an even number.  Defaults to ``128``.
+    time_scale:
+        Factor on the time in the ``"sinusoidal"`` encoding.  Defaults to ``1000``;
+        MatterGen uses ``1``.
+    conditioning_input:
+        Where the time and any other conditioning enter the network:
+        ``"backbone"``, at the atom embeddings before message passing, or
+        ``"heads"``, appended to the finished atom features.  Defaults to
+        ``"backbone"`` for GemNet and CSPNet, which have no other option, and to
+        ``"heads"`` for the other models.
     mask:
         Atom-masking strategy for atoms tagged with ASE
         :class:`~ase.constraints.FixAtoms`: ``"MaskFixed"`` (freeze positions
@@ -701,6 +725,10 @@ def train_from_atoms(
             sde=sde,
             conditioning=conditioning,
             conditioning_type=conditioning_type,
+            time_encoding=time_encoding,
+            time_dim=time_dim,
+            time_scale=time_scale,
+            conditioning_input=conditioning_input,
             confinement=confinement,
             force_field=force_field,
             reference_energies=resolved_reference_energies,

@@ -275,6 +275,36 @@ class PositionsNoiser(Noiser):
                 r + delta_t * (diffusion**2 * r_score - drift),  # mean
                 torch.sqrt(delta_t) * diffusion,  # variance
             )
+        setattr(batch, self.key, self._confine(batch, new_pos))
+
+        return batch
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Ancestral step, see :meth:`~agedi.diffusion.noisers.Noiser.ancestral_step`.
+
+        Does not depend on ``denoising_step``.
+        """
+        t = batch.time
+        output = batch[self.key + "_score"]
+        output = torch.where(torch.isnan(output), torch.zeros_like(output), output)
+        sigma = torch.sqrt(self.sde.var(t))
+        if self.prediction_type == "epsilon":
+            score = -output / torch.where(sigma > 0, sigma, torch.ones_like(sigma))
+        else:
+            # The loss |noise + var * output|^2 makes the output the score / sigma.
+            score = sigma * output
+
+        mean, std = self.sde.reverse_transition(
+            batch[self.key], score, t, self._earlier_time(t, delta_t)
+        )
+        new_pos = mean if last else self.distribution.get_callable(batch)(mean, std)
+        setattr(batch, self.key, self._confine(batch, new_pos))
+        return batch
+
+    def _confine(self, batch: AtomsGraph, new_pos: torch.Tensor) -> torch.Tensor:
+        """Clamp mobile atoms to the confinement of their structure, if it has one."""
         if batch.confinement is not None:
             confinement = batch.confinement[batch.batch]  # (n_atoms, 2)
             mobile = ~batch.get_mask(self.key)
@@ -288,10 +318,7 @@ class PositionsNoiser(Noiser):
                 max=confinement[:, 1],
             )
             new_pos[:, 2] = torch.where(mobile, clamped_z, new_pos[:, 2])
-
-        setattr(batch, self.key, new_pos)
-
-        return batch
+        return new_pos
 
     def _loss(self, batch: AtomsGraph) -> torch.Tensor:
         """Compute the noiser loss.

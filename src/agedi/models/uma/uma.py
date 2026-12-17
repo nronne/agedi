@@ -10,14 +10,16 @@ backbone, which contain the trunk whether or not it was fine-tuned.
 """
 
 import copy
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import torch
 import torch.nn as nn
 
 from agedi.models.graph_translator import (
     CELL,
+    CONDITIONING,
     IDX_I,
     IDX_J,
     IDX_M,
@@ -77,6 +79,11 @@ class UMA(nn.Module):
     model_id : str, optional
         Name of the UMA release, on which fairchem bases version-specific
         behaviour.
+    conditioning_dim : int
+        Total size of the conditionings, such as the diffusion time, that enter the
+        trunk.  A linear map of them, zero at first, is added to its atom
+        embeddings, so that training starts from the pretrained trunk.  The map is
+        trained also when the trunk is frozen.  With 0 there is none.
     """
 
     def __init__(
@@ -85,6 +92,7 @@ class UMA(nn.Module):
         task: str = "omat",
         trainable: bool = True,
         model_id: Optional[str] = None,
+        conditioning_dim: int = 0,
     ) -> None:
         """Initialise the backbone with random weights."""
         super().__init__()
@@ -92,6 +100,7 @@ class UMA(nn.Module):
         self.task = task
         self.trainable = trainable
         self.model_id = model_id
+        self.conditioning_dim = conditioning_dim
 
         config = copy.deepcopy(self.backbone_config)
         self.trunk = registry.get_model_class(config.pop("model"))(**config)
@@ -105,6 +114,10 @@ class UMA(nn.Module):
         # resolve_cutoff() reads the neighbour-list cutoff from here.
         self.cutoff_fn = nn.Module()
         self.cutoff_fn.register_buffer("cutoff", torch.tensor([self.cutoff]))
+
+        if conditioning_dim:
+            self.conditioning = nn.Linear(conditioning_dim, self.n_atom_basis, bias=False)
+            nn.init.zeros_(self.conditioning.weight)
 
         if not trainable:
             self.trunk.requires_grad_(False)
@@ -121,7 +134,7 @@ class UMA(nn.Module):
             ``"uma-s-1p2p1"``, which fairchem downloads from Hugging Face.  That
             requires being logged in and having accepted the UMA licence.
         **kwargs
-            ``task`` and ``trainable``.
+            ``task``, ``trainable`` and ``conditioning_dim``.
 
         Returns
         -------
@@ -164,12 +177,28 @@ class UMA(nn.Module):
             "task": self.task,
             "trainable": self.trainable,
             "model_id": self.model_id,
+            "conditioning_dim": self.conditioning_dim,
         }
 
     @property
     def feature_dims(self) -> List[int]:
         """Number of output channels of the degrees 0, 1, ..."""
         return [self.trunk.sphere_channels] * (self.trunk.lmax + 1)
+
+    @contextmanager
+    def _conditioned_embedding(self, condition: Optional[torch.Tensor]) -> Iterator[None]:
+        """Add the conditioning, if any, to the atom embeddings of the trunk."""
+        if not self.conditioning_dim or condition is None:
+            yield
+            return
+        shift = self.conditioning(condition)
+        handle = self.trunk.sphere_embedding.register_forward_hook(
+            lambda module, args, output: output + shift
+        )
+        try:
+            yield
+        finally:
+            handle.remove()
 
     def _to_atomic_data(self, batch: Dict[str, torch.Tensor]) -> AtomicData:
         """Convert a translated batch to the input of the trunk."""
@@ -207,7 +236,8 @@ class UMA(nn.Module):
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """Compute the representation and add it to *batch*."""
         # (n_nodes, (lmax + 1) ** 2, n_channels)
-        features = self.trunk(self._to_atomic_data(batch))["node_embedding"]
+        with self._conditioned_embedding(batch.get(CONDITIONING)):
+            features = self.trunk(self._to_atomic_data(batch))["node_embedding"]
         batch[degree_key(0)] = features[:, 0]
         for degree in range(1, self.trunk.lmax + 1):
             batch[degree_key(degree)] = features[:, degree**2 : (degree + 1) ** 2]

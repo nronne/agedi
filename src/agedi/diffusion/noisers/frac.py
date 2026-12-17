@@ -125,13 +125,17 @@ class FractionalPositions(PositionsNoiser):
         )
         return batch
 
+    def _score(self, batch: AtomsGraph) -> torch.Tensor:
+        """Return the score of the fractional coordinates from the network output."""
+        epsilon = batch["frac_score"]
+        epsilon = torch.where(torch.isnan(epsilon), torch.zeros_like(epsilon), epsilon)
+        return -epsilon / self._nonzero(self._sigma(batch, batch.time))
+
     def _step(
         self, batch: AtomsGraph, delta_t: torch.Tensor, score_weight: float, noise: bool
     ) -> AtomsGraph:
         """Reverse step with ``score_weight * g^2 * score`` as drift."""
-        epsilon = batch["frac_score"]
-        epsilon = torch.where(torch.isnan(epsilon), torch.zeros_like(epsilon), epsilon)
-        score = -epsilon / self._nonzero(self._sigma(batch, batch.time))
+        score = self._score(batch)
         g = self.sde.diffusion(batch.time) * self._atom_scale(batch)
 
         frac = batch.frac + delta_t * score_weight * g**2 * score
@@ -146,6 +150,21 @@ class FractionalPositions(PositionsNoiser):
     ) -> AtomsGraph:
         """Euler-Maruyama step of the reverse SDE; no noise on the last step."""
         return self._step(batch, delta_t, 1.0, noise=not last)
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Ancestral step of the unwrapped process, wrapped back, as in MatterGen."""
+        t, scale = batch.time, self._atom_scale(batch)
+        # The process is the SDE in coordinates divided by scale.
+        mean, std = self.sde.reverse_transition(
+            batch.frac, scale**2 * self._score(batch), t, self._earlier_time(t, delta_t)
+        )
+        if not last:
+            w = self.distribution.get_callable(batch)
+            mean = w(mean, (scale * std).expand_as(mean))
+        batch.frac = wrap_unit(mean)
+        return batch
 
     def probability_flow_step(
         self, batch: AtomsGraph, delta_t: torch.Tensor

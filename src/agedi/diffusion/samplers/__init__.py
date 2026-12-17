@@ -10,6 +10,10 @@ Available samplers
     Standard Euler-Maruyama reverse-SDE step (the default).  One score call
     per step.  String alias: ``"em"``.
 
+:class:`AncestralSampler`
+    Samples the previous state given the predicted clean structure, as DDPM and
+    MatterGen do.  One score call per step.  String alias: ``"ancestral"``.
+
 :class:`PredictorCorrectorSampler`
     EM predictor followed by ``N`` Langevin corrector steps at the new noise
     level.  String alias: ``"pc"``.
@@ -50,6 +54,7 @@ Register a custom sampler::
         lambda score_fn, noisers, **kw: MySampler(score_fn, noisers))
 """
 
+from .ancestral import AncestralSampler
 from .base import Sampler
 from .em import EulerMaruyamaSampler
 from .ffpc import ForcefieldCorrectorSampler
@@ -65,6 +70,11 @@ from .pc import PredictorCorrectorSampler
 Sampler.register(
     "em",
     lambda score_fn, noisers, **kw: EulerMaruyamaSampler(score_fn, noisers),
+)
+
+Sampler.register(
+    "ancestral",
+    lambda score_fn, noisers, **kw: AncestralSampler(score_fn, noisers),
 )
 
 Sampler.register(
@@ -119,6 +129,7 @@ Sampler.register(
 __all__ = [
     "Sampler",
     "EulerMaruyamaSampler",
+    "AncestralSampler",
     "PredictorCorrectorSampler",
     "HeunSampler",
     "ProbabilityFlowODESampler",

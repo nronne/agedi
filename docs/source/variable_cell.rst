@@ -114,7 +114,9 @@ because the paper does not state them.
      - :math:`\sigma_t^2 - \sigma_0^2`, so that there is no noise at t = 0
    * - Sampling
      - Ancestral steps, each with a Langevin corrector step
-     - Any AGeDi sampler; Euler-Maruyama without corrector by default
+     - Any AGeDi sampler; Euler-Maruyama without corrector by default.
+       ``sampler="ancestral"`` takes MatterGen's ancestral steps, without its
+       corrector.  Its element step is the one of D3PM
    * - Dense cells
      - At most 50 neighbours per atom
      - Structures with too many neighbours (above 192 for a 6 Å cutoff) use a

@@ -20,7 +20,7 @@ from agedi.api.sampling import sample_n_atoms
 from agedi.models.schnetpack import NormalizedPaiNN
 from agedi.utils.lattice import free_components, symmetrize_cell
 
-SAMPLERS = ["em", "pc", "heun", "ddim", "heun_ode"]
+SAMPLERS = ["em", "ancestral", "pc", "heun", "ddim", "heun_ode"]
 
 
 def crystal(n=3, seed=0, cell=None):

@@ -103,7 +103,7 @@ class ScoreModel(LightningModule):
     def conditions_input(self) -> bool:
         """Whether the backbone takes the conditioning at its input.
 
-        Backbones opt in with a positive ``conditioning_dim``.  For all others the
+        Backbones built with a positive ``conditioning_dim`` do.  For all others the
         conditioning is appended to the scalar features of the representation, so
         that only the heads see it.
         """

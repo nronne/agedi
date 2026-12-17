@@ -244,3 +244,38 @@ def test_other_cutoff_is_rejected(checkpoint):
 def test_unknown_task_is_rejected(checkpoint):
     with pytest.raises(ValueError, match="task"):
         UMA.from_checkpoint(checkpoint[0], task="nope")
+
+
+def make_conditioned_model(checkpoint, trainable):
+    from agedi.diffusion.noisers import CellPositions, Types
+
+    register_model("tiny", partial(uma_factory, checkpoint=checkpoint[0], trainable=trainable))
+    conditioning = TimeConditioning()
+    translator, representation, heads = _build_score_components(
+        "tiny", 5.0, [CellPositions(), Types()], 8, 2, 8 + conditioning.output_dim, 30,
+        conditioning_input="backbone",
+    )
+    return ScoreModel(translator, representation, [conditioning], heads).double()
+
+
+def features(model, time):
+    batch = to_batch(structures())
+    batch.time = torch.full_like(batch.time, time)
+    return model(batch).representation.scalar
+
+
+@pytest.mark.parametrize("trainable", [True, False])
+def test_time_enters_the_trunk_starting_from_the_pretrained_one(checkpoint, trainable):
+    model = make_conditioned_model(checkpoint, trainable)
+    pretrained = UMA.from_checkpoint(checkpoint[0]).double()
+    expected = pretrained(model.translator.translate_input(to_batch(structures())))
+    out = features(model, 0.3)
+    torch.testing.assert_close(out.squeeze(-1), expected[degree_key(0)])
+
+    out.square().sum().backward()
+    weight = model.representation.conditioning.weight
+    assert weight.grad.abs().max() > 0
+    with torch.no_grad():
+        weight.sub_(weight.grad / weight.grad.norm())
+    assert not torch.allclose(features(model, 0.3), features(model, 0.6))
+    assert not model.representation.trunk.sphere_embedding._forward_hooks

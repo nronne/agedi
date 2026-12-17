@@ -189,6 +189,9 @@ Use ``--sampler`` to select the reverse-diffusion algorithm:
      - Euler–Maruyama (EM): one score evaluation per step
    * - ``em``
      - Euler–Maruyama (explicit alias)
+   * - ``ancestral``
+     - Ancestral sampling, as in DDPM and MatterGen: samples the previous state given
+       the predicted clean structure; one score evaluation per step
    * - ``pc``
      - Predictor-corrector: EM predictor + Langevin corrector steps at t_{i-1}
    * - ``heun``
@@ -300,7 +303,7 @@ Key options:
 - ``--n_resample`` / ``--jump_length`` (default ``1`` / ``1``): RePaint-style
   resampling passes to better harmonize the regenerated region with its
   surroundings, at the cost of extra score-model evaluations.
-- ``--sampler``: same choices as ``agedi sample`` (``em``, ``pc``, ``heun``,
+- ``--sampler``: same choices as ``agedi sample`` (``em``, ``ancestral``, ``pc``, ``heun``,
   ``ddim``, ``heun_ode``, ``ffpc``); this is the *inner* reverse-diffusion
   algorithm wrapped by the inpainting logic.
 - ``--compile`` is not available for ``inpaint`` — the compiled reverse step

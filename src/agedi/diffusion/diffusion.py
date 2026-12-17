@@ -1626,6 +1626,7 @@ class Diffusion:
             Available string aliases:
 
             * ``"em"``       — Euler-Maruyama (default)
+            * ``"ancestral"`` — Ancestral sampling, as in DDPM and MatterGen
             * ``"pc"``       — Predictor-corrector (use with *corrector_steps*)
             * ``"heun"``     — Stochastic Heun, 2nd-order (2 score calls/step)
             * ``"ddim"``     — Deterministic probability-flow ODE (DDIM)

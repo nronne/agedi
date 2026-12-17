@@ -66,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (``agedi.models.equivariant_heads``).  They read the features of every degree,
   for MACE also of every layer, and do one more round of message passing in which
   the diffusion time takes part.
+- **Sinusoidal time encoding** (``--time_encoding sinusoidal``, with ``--time_dim``
+  and ``--time_scale``), many frequencies instead of one sine and cosine.
+- **Time conditioning of every backbone** (``--conditioning_input backbone``).  PaiNN,
+  MACE and UMA can now take the diffusion time and other conditionings at the atom
+  embeddings, before message passing, as GemNet and CSPNet always do.  Their default
+  remains the heads, and existing checkpoints load unchanged.
+- **Ancestral sampling** (``--sampler ancestral``) of positions, cell and elements, as
+  in DDPM, D3PM and MatterGen, without the latter's Langevin corrector.
+  ``Noiser.ancestral_step`` implements it for custom noisers.
 - ``GraphTranslator``, a translator base class for backbones written directly in
   PyTorch.
 

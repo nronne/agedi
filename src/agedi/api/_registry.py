@@ -1,6 +1,7 @@
 """Model-backend registry and builder helpers."""
 
 import functools
+import inspect
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -19,6 +20,9 @@ def register_model(name: str, factory: "Callable") -> None:  # type: ignore[type
     The factory is called with the keyword arguments ``cutoff``,
     ``heads``, ``feature_size``, ``n_blocks``, ``head_dim``, and ``n_rbf``
     and must return a 3-tuple ``(translator, representation, List[Head])``.
+
+    A factory may also take ``conditioning_input``, which is then passed if the
+    user gives it, see :func:`create_diffusion`.
 
     Registered models can be selected by passing ``model=name`` to
     :func:`create_diffusion`.
@@ -247,7 +251,13 @@ def _build_noisers(
     return noiser_list
 
 
-def _build_conditioning(condition: str, type: Optional[str] = None) -> List["Conditioning"]:
+def _build_conditioning(
+    condition: str,
+    type: Optional[str] = None,
+    time_encoding: str = "simple",
+    time_dim: int = 128,
+    time_scale: float = 1000.0,
+) -> List["Conditioning"]:
     """Build a list of conditioning modules.
 
     Always includes a :class:`~agedi.models.conditionings.TimeConditioning`.
@@ -262,15 +272,27 @@ def _build_conditioning(condition: str, type: Optional[str] = None) -> List["Con
     type : str, optional
         Type of the conditioning module: ``"scalar"`` or ``"integer"``.
         Required when *condition* is not ``"none"``.
+    time_encoding : str, optional
+        ``"simple"`` for one sine and cosine, or ``"sinusoidal"`` for
+        :class:`~agedi.models.conditionings.SinusoidalTimeConditioning`.
+    time_dim, time_scale : optional
+        Size and time scale of the ``"sinusoidal"`` encoding.
 
     Returns
     -------
     List[Conditioning]
         The list of conditioning modules.
     """
-    from agedi.models.conditionings import TimeConditioning
+    from agedi.models.conditionings import SinusoidalTimeConditioning, TimeConditioning
 
-    conditioning = [TimeConditioning()]
+    if time_encoding == "simple":
+        conditioning = [TimeConditioning()]
+    elif time_encoding == "sinusoidal":
+        conditioning = [SinusoidalTimeConditioning(time_dim, scale=time_scale)]
+    else:
+        raise ValueError(
+            f"time_encoding must be 'simple' or 'sinusoidal', got {time_encoding!r}"
+        )
 
     if condition != "none":
         from agedi.models.conditionings import ScalarConditioning, IntegerConditioning
@@ -293,6 +315,7 @@ def _build_score_components(
     n_blocks: int,
     head_dim: int,
     n_rbf: int = 30,
+    conditioning_input: Optional[str] = None,
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Instantiate the translator, representation, and score heads for a model.
 
@@ -316,6 +339,9 @@ def _build_score_components(
         ``feature_size + conditioning output dims``).
     n_rbf : int, optional
         Number of radial basis functions.  Default is 30.
+    conditioning_input : str, optional
+        Where the conditionings enter, ``"heads"`` or ``"backbone"``.  ``None``
+        leaves the choice to the model.
 
     Returns
     -------
@@ -329,13 +355,29 @@ def _build_score_components(
             f"Available built-in models: {sorted(_MODEL_REGISTRY)}. "
             "Use register_model() to add a custom backend."
         )
-    return _MODEL_REGISTRY[model](
+    factory = _MODEL_REGISTRY[model]
+    kwargs = {}
+    if conditioning_input is not None:
+        if conditioning_input not in ("heads", "backbone"):
+            raise ValueError(
+                "conditioning_input must be 'heads' or 'backbone', "
+                f"got {conditioning_input!r}"
+            )
+        # Custom factories need not know about this option.
+        parameters = inspect.signature(factory).parameters.values()
+        if not any(
+            p.name == "conditioning_input" or p.kind is p.VAR_KEYWORD for p in parameters
+        ):
+            raise ValueError(f"Model '{model}' does not support conditioning_input.")
+        kwargs["conditioning_input"] = conditioning_input
+    return factory(
         cutoff=cutoff,
         heads=heads,
         feature_size=feature_size,
         n_blocks=n_blocks,
         head_dim=head_dim,
         n_rbf=n_rbf,
+        **kwargs,
     )
 
 
@@ -346,11 +388,13 @@ def _painn_factory(
     n_blocks: int,
     head_dim: int,
     n_rbf: int,
+    conditioning_input: str = "heads",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the SchNetPack PaiNN score model backend."""
     import schnetpack as spk
     from agedi.models.schnetpack import (
         CellScore,
+        ConditionedPaiNN,
         FractionalPositionsScore,
         NormalizedPaiNN,
         PositionsScore,
@@ -368,11 +412,18 @@ def _painn_factory(
         is_cell = getattr(head, "_key", head) in ("cell", "Cell")
         if is_cell and not getattr(head, "is_frozen", False):
             painn = NormalizedPaiNN
+    kwargs = {}
+    if conditioning_input == "backbone":
+        if painn is not NormalizedPaiNN:
+            painn = ConditionedPaiNN
+        kwargs["conditioning_dim"] = head_dim - feature_size
+        head_dim = feature_size
     representation = painn(
         n_atom_basis=feature_size,
         n_interactions=n_blocks,
         radial_basis=spk.nn.GaussianRBF(n_rbf=n_rbf, cutoff=cutoff),
         cutoff_fn=spk.nn.CosineCutoff(cutoff),
+        **kwargs,
     )
 
     h = []
@@ -438,6 +489,15 @@ def _painn_factory(
 
 
 register_model("PaiNN", _painn_factory)
+
+
+def _require_backbone_input(model: str, conditioning_input: str) -> None:
+    """Raise if the conditioning should enter the heads of *model*."""
+    if conditioning_input != "backbone":
+        raise ValueError(
+            f"Model '{model}' takes the conditioning only in the backbone; "
+            f"conditioning_input={conditioning_input!r} is not available."
+        )
 
 
 def _build_heads(
@@ -538,8 +598,10 @@ def _gemnet_factory(
     n_blocks: int,
     head_dim: int,
     n_rbf: int,
+    conditioning_input: str = "backbone",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the GemNet-dT score model backend."""
+    _require_backbone_input("GemNet", conditioning_input)
     from agedi.models.gemnet import (
         GemNet,
         GemNetTranslator,
@@ -573,11 +635,13 @@ def _cspnet_factory(
     n_blocks: int,
     head_dim: int,
     n_rbf: int,
+    conditioning_input: str = "backbone",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the CSPNet score model backend.
 
     CSPNet has no radial basis; *n_rbf* sets its number of Fourier frequencies.
     """
+    _require_backbone_input("CSPNet", conditioning_input)
     from agedi.models.cspnet import (
         CSPNet,
         CSPNetTranslator,
@@ -611,15 +675,19 @@ def _mace_factory(
     n_blocks: int,
     head_dim: int,
     n_rbf: int,
+    conditioning_input: str = "heads",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for the MACE score model backend (randomly initialised)."""
     from agedi.models.mace import MACE, MACETranslator, PositionsScore, TypesScore
 
+    conditioning_dim = head_dim - feature_size
+    backbone_dim = conditioning_dim if conditioning_input == "backbone" else 0
     representation = MACE(
         n_atom_basis=feature_size,
         n_interactions=n_blocks,
         cutoff=cutoff,
         n_rbf=n_rbf,
+        conditioning_dim=backbone_dim,
     )
     built = _build_equivariant_heads(
         heads,
@@ -627,7 +695,7 @@ def _mace_factory(
         representation,
         PositionsScore,
         TypesScore,
-        conditioning_dim=head_dim - feature_size,
+        conditioning_dim=conditioning_dim - backbone_dim,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )
@@ -647,6 +715,7 @@ def uma_factory(
     checkpoint: Optional[str] = None,
     task: str = "omat",
     trainable: bool = True,
+    conditioning_input: str = "heads",
 ) -> Tuple["Translator", "torch.nn.Module", List["Head"]]:
     """Factory for score models on the pretrained UMA trunk.
 
@@ -675,8 +744,10 @@ def uma_factory(
 
     if checkpoint is None:
         checkpoint = os.environ.get("AGEDI_UMA_CHECKPOINT", "uma-s-1p2p1")
+    conditioning_dim = head_dim - feature_size
+    backbone_dim = conditioning_dim if conditioning_input == "backbone" else 0
     representation = UMA.from_checkpoint(
-        checkpoint, task=task, trainable=trainable
+        checkpoint, task=task, trainable=trainable, conditioning_dim=backbone_dim
     )
     if cutoff != representation.cutoff:
         raise ValueError(
@@ -690,7 +761,7 @@ def uma_factory(
         representation,
         PositionsScore,
         TypesScore,
-        conditioning_dim=head_dim - feature_size,
+        conditioning_dim=conditioning_dim - backbone_dim,
         hidden_dim=feature_size,
         n_rbf=n_rbf,
     )

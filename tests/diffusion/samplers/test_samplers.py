@@ -28,7 +28,7 @@ from agedi.diffusion.samplers import (
 
 def test_registry_has_all_builtin_aliases():
     """All built-in string aliases must be present in the registry."""
-    for alias in ("em", "pc", "heun", "ddim", "heun_ode", "ffpc"):
+    for alias in ("em", "ancestral", "pc", "heun", "ddim", "heun_ode", "ffpc"):
         assert alias in Sampler._registry, f"alias {alias!r} missing from registry"
 
 

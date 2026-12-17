@@ -138,7 +138,7 @@ def _parse_str_list(value):
 @click.option("--name", type=str, show_default=True, default="inpainted")
 @click.option(
     "--sampler",
-    type=click.Choice(["em", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
+    type=click.Choice(["em", "ancestral", "pc", "heun", "ddim", "heun_ode", "ffpc"]),
     default=None,
     show_default=True,
     help="Inner reverse-diffusion sampler wrapped by the inpainting logic.",

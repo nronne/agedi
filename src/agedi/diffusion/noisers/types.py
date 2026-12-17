@@ -302,6 +302,43 @@ class Types(Noiser):
             rev_rate = delta_t * dsigma * self.reverse_rate(types, score)
             new_types = self.sample_rate(dist, types, rev_rate)
 
+        return self._set_types(batch, new_types, last)
+
+    def ancestral_step(
+        self, batch: AtomsGraph, delta_t: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        r"""Sample the types at the earlier time given the predicted clean types.
+
+        The score of a masked atom is proportional to the probabilities of its clean
+        type.  Given the clean type, an atom that is masked at total noise
+        :math:`\sigma` is not yet masked at :math:`\sigma' < \sigma` with probability
+        :math:`(e^{\sigma - \sigma'} - 1) / (e^\sigma - 1)`.  This is the posterior that
+        D3PM (Austin et al. 2021) samples for its absorbing state.  Atoms that have
+        a type keep it, and the last step leaves no atom masked.
+        """
+        types = batch[self.key]
+        probs = torch.softmax(batch[self.key + "_score"][:, 1:], dim=-1)
+        if self.sampling_mask is not None:
+            probs = probs * self.sampling_mask[1:]
+            probs = probs / probs.sum(dim=-1, keepdim=True)
+
+        if last:
+            unmask = torch.ones_like(probs[:, :1])
+        else:
+            sigma = self.noise_schedule.total_noise(batch.time)
+            earlier = self.noise_schedule.total_noise(
+                self._earlier_time(batch.time, delta_t)
+            )
+            unmask = torch.expm1(sigma - earlier) / torch.expm1(sigma)
+        probs = torch.cat([1 - unmask, unmask * probs], dim=-1)
+        sampled = self.distribution.get_callable(batch)(probs)
+        return self._set_types(batch, torch.where(types == 0, sampled, types), last)
+
+    def _set_types(
+        self, batch: AtomsGraph, new_types: torch.Tensor, last: bool
+    ) -> AtomsGraph:
+        """Store new types, keeping frozen ones; as atomic numbers if *last*."""
+        types = batch[self.key]
         if batch.has_modality_mask(self.key):
             new_types = torch.where(batch.get_mask(self.key), types, new_types)
 
