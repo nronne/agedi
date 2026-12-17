@@ -102,8 +102,8 @@ class PredictorCorrectorSampler(Sampler):
 
         # --- Corrector (Langevin at t_{i-1}) ---
         for i in range(self.corrector_steps):
-            batch = self.score_fn(batch)
-            for noiser in self.noisers[::-1]:
+            batch, noisers = self._corrector_score(batch, last)
+            for noiser in noisers:
                 batch = noiser.langevin_step(batch, self._corrector_dt)
             batch.wrap_positions()
             self._check_finite(

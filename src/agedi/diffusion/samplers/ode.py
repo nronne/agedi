@@ -42,11 +42,10 @@ class ProbabilityFlowODESampler(Sampler):
     For noisers with a ``.sde`` attribute (continuous SDE-based noisers, such
     as positions), the ODE update is applied directly using the SDE's
     ``drift`` and ``diffusion`` methods.  For other noisers (e.g. discrete
-    types), this sampler falls back to a deterministic EM step
-    (``noiser.denoise(batch, dt, last=True)``).
+    types), this sampler falls back to the Euler-Maruyama step, which samples.
 
-    Unlike :class:`EulerMaruyamaSampler`, this sampler is fully deterministic:
-    repeated calls with identical inputs produce identical outputs.
+    Unlike :class:`EulerMaruyamaSampler`, this sampler is deterministic for the
+    SDE-based noisers: repeated calls with identical inputs produce identical outputs.
 
     Parameters
     ----------
@@ -73,18 +72,17 @@ class ProbabilityFlowODESampler(Sampler):
 
         1. Evaluate score model.
         2. For each SDE-based noiser: apply the ODE update (half diffusion, no noise).
-        3. For other noisers: apply a deterministic EM step.
+        3. For other noisers: apply an EM step.
         4. Wrap positions and rebuild the neighbour list.
 
-        The ``last`` parameter is accepted for API compatibility but has no
-        effect — this sampler is always deterministic.
+        ``last`` only affects the noisers of step 3; the ODE update has no noise.
         """
         batch = self.score_fn(batch)
         for noiser in self.noisers[::-1]:
             if hasattr(noiser, "sde"):
                 batch = self._ode_step(batch, noiser, dt)
             else:
-                batch = noiser.denoise(batch, dt, last=True)
+                batch = noiser.denoise(batch, dt, last=last)
         batch.wrap_positions()
         self._check_finite(batch, "probability-flow ODE step")
         batch.update_graph()
@@ -178,7 +176,7 @@ class HeunODESampler(Sampler):
     deterministic.  It uses two score evaluations per step vs one for the
     first-order ODE sampler, but achieves better quality at lower step counts.
 
-    For noisers without ``.sde`` (discrete types), a single deterministic EM
+    For noisers without ``.sde`` (discrete types), a single EM
     step is applied using the first score evaluation.
 
     Parameters
@@ -204,8 +202,7 @@ class HeunODESampler(Sampler):
     ) -> "AtomsGraph":
         """Second-order Heun ODE step.
 
-        The ``last`` parameter is accepted for API compatibility but has no
-        effect — this sampler is always deterministic.
+        ``last`` only affects noisers without ``.sde``; the ODE update has no noise.
         """
         sde_noisers = [n for n in self.noisers if hasattr(n, "sde")]
         other_noisers = [n for n in self.noisers if not hasattr(n, "sde")]
@@ -262,9 +259,9 @@ class HeunODESampler(Sampler):
         for noiser in reversed(sde_noisers):
             batch = ProbabilityFlowODESampler._ode_step(batch, noiser, dt)
 
-        # --- Step 7: Deterministic EM step for non-SDE noisers ---
+        # --- Step 7: EM step for non-SDE noisers ---
         for noiser in reversed(other_noisers):
-            batch = noiser.denoise(batch, dt, last=True)
+            batch = noiser.denoise(batch, dt, last=last)
 
         batch.wrap_positions()
         self._check_finite(batch, "Heun ODE corrector step")

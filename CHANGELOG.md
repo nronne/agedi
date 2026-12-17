@@ -89,6 +89,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as properties for ``l = 0`` and ``l = 1``.
 
 ### Fixed
+- **Samplers with a `type_map`**: `pc`, `ffpc`, `ddim` and `heun_ode` converted the
+  elements to atomic numbers before the last score evaluation, which raised an error
+  on the CPU and gave atoms without element on Apple GPUs.
+- `ddim` and `heun_ode` chose all elements in their first step, at the highest noise
+  level, also without a `type_map`.  They now use the same element steps as `em`, so
+  their results change for models that generate elements.
 - **Training `Types` on a GPU** crashed when the model had a `type_map`, as every
   model from `agedi train` has, because the lookup tables of the noiser stayed on the
   CPU.

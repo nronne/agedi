@@ -292,7 +292,7 @@ reverse-diffusion algorithm:
    * - ``"heun"``
      - 2nd-order stochastic (Karras et al. 2022): two score evaluations per step
    * - ``"ddim"``
-     - Deterministic probability-flow ODE: no noise, fully reproducible
+     - Deterministic probability-flow ODE: no noise, except for the choice of elements
    * - ``"heun_ode"``
      - 2nd-order deterministic ODE (Heun's method on the PF-ODE)
    * - ``"ffpc"``

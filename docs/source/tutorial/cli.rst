@@ -200,7 +200,7 @@ Use ``--sampler`` to select the reverse-diffusion algorithm:
      - 2nd-order stochastic (Karras et al. 2022): two score evaluations per step,
        often gives better quality at fewer steps
    * - ``ddim``
-     - Deterministic probability-flow ODE: no noise, fully reproducible; one score
+     - Deterministic probability-flow ODE: no noise, except for the choice of elements; one score
        evaluation per step
    * - ``heun_ode``
      - 2nd-order deterministic ODE (Heun's method): two score evaluations per step

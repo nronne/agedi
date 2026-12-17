@@ -77,6 +77,29 @@ class Sampler(abc.ABC):
         #: the final structure still needs appending after the loop ends.
         self._pending_includes_final: bool = False
 
+    def _corrector_score(
+        self, batch: "AtomsGraph", last: bool
+    ) -> "tuple[AtomsGraph, List[Noiser]]":
+        """Evaluate the score for a corrector that runs after the predictor.
+
+        The last predictor step settles the elements and converts them to atomic
+        numbers.  The score model expects the indices of the ``type_map``, so it gets
+        those for the duration of the call, and the elements are not corrected any more.
+
+        Returns the batch and the noisers to correct, in reverse order.
+        """
+        noisers = self.noisers[::-1]
+        if not last:
+            return self.score_fn(batch), noisers
+        settled = [n for n in noisers if hasattr(n, "encode_types")]
+        values = {n.key: batch[n.key] for n in settled}
+        for noiser in settled:
+            batch[noiser.key] = noiser.encode_types(batch[noiser.key])
+        batch = self.score_fn(batch)
+        for key, value in values.items():
+            batch[key] = value
+        return batch, [n for n in noisers if n not in settled]
+
     def _reset_pending(self) -> None:
         """Clear frame-capture state.  Call at the top of every :meth:`step`."""
         self._pending_frames.clear()
