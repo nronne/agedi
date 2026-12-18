@@ -80,6 +80,7 @@ _TRAIN_FROM_ATOMS_KEYS = frozenset(
         "fully_connected",
         "type_corruption",
         "type_loss",
+        "type_vocabularies",
     ]
 )
 
@@ -472,6 +473,7 @@ def train_from_atoms(
     fully_connected: bool = False,
     type_corruption: Optional[str] = None,
     type_loss: str = "score_entropy",
+    type_vocabularies: str = "shared",
     **trainer_kwargs,
 ) -> Tuple["Agedi", Dataset, Trainer]:
     """Build (or restore), train, and return an AGeDi model from ASE Atoms data.
@@ -664,6 +666,12 @@ def train_from_atoms(
         ``"d3pm"`` for the variational bound of D3PM, or ``"one_hot"`` for Gaussian
         diffusion of one-hot vectors, rounded at the end.  The last has no
         *type_corruption* and needs ``conditioning_input="backbone"``.
+    type_vocabularies:
+        ``"shared"`` (default) lets every atom have every element in *data*.
+        ``"split"`` collects the elements of atoms with and without a ``FixAtoms``
+        constraint separately, as for a slab and its adsorbates, and only generates
+        elements of the list an atom belongs to.  Needs *mask* to be
+        ``"MaskFixedPositions"`` or ``"MaskFixed"``.
     **trainer_kwargs:
         Additional keyword arguments forwarded to :func:`create_trainer`
         when *trainer* is ``None``.  Common keys: ``epochs``, ``max_time``,
@@ -674,7 +682,11 @@ def train_from_atoms(
     Tuple[Agedi, Dataset, Trainer]
         The trained diffusion model, the dataset, and the Lightning trainer.
     """
-    from agedi.api._registry import _build_type_map_from_data, _cell_kwargs_from_data
+    from agedi.api._registry import (
+        _build_type_map_from_data,
+        _cell_kwargs_from_data,
+        _vocabularies_from_data,
+    )
 
     ckpt_file: Optional[str] = None
     if checkpoint is not None:
@@ -720,6 +732,22 @@ def train_from_atoms(
             else:
                 type_map = detected_map
 
+        if type_vocabularies not in ("shared", "split"):
+            raise ValueError(
+                "type_vocabularies must be 'shared' or 'split', "
+                f"got {type_vocabularies!r}"
+            )
+        vocabularies: Optional[List[List[int]]] = None
+        if type_vocabularies == "split":
+            if mask not in ("MaskFixedPositions", "MaskFixed"):
+                raise ValueError(
+                    "type_vocabularies='split' needs mask='MaskFixedPositions' or "
+                    "'MaskFixed', since fixed positions tell the two kinds of atoms apart."
+                )
+            if n_classes is not None:
+                raise ValueError("n_classes requires type_vocabularies='shared'.")
+            vocabularies = _vocabularies_from_data(data)
+
         resolved_reference_energies = _resolve_reference_energies(
             reference_energies,
             data=data,
@@ -763,6 +791,7 @@ def train_from_atoms(
             fully_connected=fully_connected,
             type_corruption=type_corruption,
             type_loss=type_loss,
+            vocabularies=vocabularies,
             cell_kwargs=(
                 _cell_kwargs_from_data(data, cell_dof)
                 if any(n in ("Cell", "cell") for n in noisers if isinstance(n, str))

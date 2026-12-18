@@ -68,3 +68,21 @@ class OneHotTypesConditioning(StateConditioning):
         if self.property in batch:
             return batch[self.property]
         return F.one_hot(batch.x, num_classes=self.output_dim)
+
+
+class FixedPositionConditioning(StateConditioning):
+    """Whether the position of an atom is fixed, as 0 or 1.
+
+    Tells the network which of the two ``vocabularies`` of
+    :class:`~agedi.diffusion.noisers.Types` applies to an atom whose element is masked.
+    """
+
+    _property = "mask_pos"
+
+    def __init__(self, output_dim: int = 1, **kwargs) -> None:
+        """Initialise the conditioning."""
+        super().__init__(output_dim=output_dim, **kwargs)
+
+    def _values(self, batch: "AtomsGraph") -> torch.Tensor:
+        """Values of every atom, shape ``(n_atoms, 1)``."""
+        return batch.get_mask("pos")[:, None]

@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   random ones instead of masking them. `--type_loss d3pm` trains the variational bound
   of D3PM, and `--type_loss one_hot` uses Gaussian diffusion of one-hot vectors
   (`OneHotTypes`). The defaults are unchanged.
+- **Separate elements for slab and adsorbate** — `--type_vocabularies split` collects the
+  elements of atoms with and without `FixAtoms` as two lists, and each atom only takes
+  elements from its own.
 
 ## [1.6.0] - 2026-12-17
 

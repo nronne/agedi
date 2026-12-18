@@ -1,4 +1,4 @@
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 import torch
 import torch.nn.functional as F
 import numpy as np
@@ -172,6 +172,7 @@ class Types(Noiser):
         loss: str = "score_entropy",
         d3pm_steps: int = 100,
         d3pm_auxiliary: float = 0.0,
+        vocabularies: Optional[Sequence[Sequence[int]]] = None,
         **kwargs
     ) -> None:
         """Initialize the types noiser.
@@ -211,6 +212,11 @@ class Types(Noiser):
             Weight of the cross entropy of the clean element that D3PM optionally
             adds to the bound.  It is relative to the whole bound, not to one of its
             steps: a weight ``w`` in the paper is ``w * d3pm_steps`` here.
+        vocabularies : Sequence[Sequence[int]], optional
+            Two lists of atomic numbers from *type_map*: the elements of atoms with a
+            fixed position, such as a slab, and those of all others, such as an
+            adsorbate.  An atom only ever becomes an element of its own list.  By
+            default all atoms can have all elements.  Not supported by inpainting.
         **kwargs
             Additional keyword arguments forwarded to :class:`~agedi.diffusion.noisers.Noiser`.
         """
@@ -231,6 +237,26 @@ class Types(Noiser):
         self.loss_type = loss
         self.d3pm_steps = d3pm_steps
         self.d3pm_auxiliary = d3pm_auxiliary
+
+        self.vocabularies = None
+        if vocabularies is not None:
+            if type_map is None:
+                raise ValueError("vocabularies requires a type_map.")
+            self.vocabularies = [sorted(int(z) for z in v) for v in vocabularies]
+            if len(self.vocabularies) != 2 or not all(self.vocabularies):
+                raise ValueError("vocabularies must be two lists, neither empty.")
+            if unknown := set().union(*self.vocabularies) - set(type_map[1:]):
+                raise ValueError(f"{sorted(unknown)} is not in the type_map {type_map}")
+            # Row 0 for free atoms and row 1 for those with a fixed position.
+            self.register_buffer(
+                "_vocabulary_table",
+                torch.tensor(
+                    [
+                        [i > 0 and z in v for i, z in enumerate(type_map)]
+                        for v in self.vocabularies[::-1]
+                    ]
+                ),
+            )
 
         # Build lookup tables for atomic-number ↔ compact-index conversion.
         if type_map is not None:
@@ -273,6 +299,8 @@ class Types(Noiser):
         }
         if self._type_map is not None:
             hparams["type_map"] = self._type_map
+        if self.vocabularies is not None:
+            hparams["vocabularies"] = self.vocabularies
         return hparams
 
     def encode_state(self, numbers: torch.Tensor) -> torch.Tensor:
@@ -324,6 +352,8 @@ class Types(Noiser):
 
     def _allowed(self, batch: AtomsGraph) -> torch.Tensor:
         """Elements every atom can have, ``(n_atoms, n_classes)``; never the index 0."""
+        if self.vocabularies is not None:
+            return self._lookup(self._vocabulary_table, batch.get_mask("pos").long())
         allowed = torch.ones(
             batch[self.key].shape[0],
             self.n_classes,
@@ -569,7 +599,8 @@ class Types(Noiser):
                 score, sigma, noised_types, types, self._allowed(batch)
             )
         else:
-            losses = self.score_entropy(score, sigma, noised_types, types)
+            allowed = None if self.vocabularies is None else self._allowed(batch)
+            losses = self.score_entropy(score, sigma, noised_types, types, allowed)
         if self._frozen(batch) is not None:
             losses = batch.apply_mask(losses, key=self.key)
         # dsigma is (n_atoms, 1) and losses (n_atoms,): flatten, or the product
@@ -599,6 +630,8 @@ class Types(Noiser):
             if self.corruption == "uniform":
                 ratios = ratios * self._allowed(batch)
                 ratios = ratios.scatter(-1, types[..., None], 1.0)
+            elif self.vocabularies is not None:
+                ratios = ratios * self._allowed(batch)
             return ratios
 
         probs = self._clean_probs(batch)
@@ -685,7 +718,14 @@ class Types(Noiser):
         x_pert = torch.where(move_indices, 0 if target is None else target, x)
         return x_pert
 
-    def score_entropy(self, score: torch.Tensor, sigma: torch.Tensor, x: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
+    def score_entropy(
+        self,
+        score: torch.Tensor,
+        sigma: torch.Tensor,
+        x: torch.Tensor,
+        x0: torch.Tensor,
+        allowed: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         """Computes the score entropy loss
 
         Parameters
@@ -698,6 +738,8 @@ class Types(Noiser):
             The noised types
         x0: torch.Tensor
             The original types
+        allowed: torch.Tensor, optional
+            The types each atom can have.  All by default.
 
         Returns
         -------
@@ -716,7 +758,10 @@ class Types(Noiser):
         neg_term = ratio * torch.gather(score[rel_ind], -1, other_ind[..., None])
 
         # positive term
-        pos_term = score[rel_ind][:, 1:].exp().sum(dim=-1)
+        ratios = score[rel_ind][:, 1:].exp()
+        if allowed is not None:
+            ratios = torch.where(allowed[rel_ind][:, 1:], ratios, 0.0)
+        pos_term = ratios.sum(dim=-1)
 
         # constant term
         const = ratio * (ratio.log() - 1)
@@ -948,6 +993,11 @@ class Types(Noiser):
 
         See :meth:`~agedi.diffusion.noisers.Noiser.forward_marginal`.
         """
+        if self.vocabularies is not None:
+            # The slab is not marked by fixed positions there.
+            raise NotImplementedError(
+                "Inpainting does not support separate vocabularies."
+            )
         if self._type_map is not None:
             ref = self._lookup(self._atomic_to_compact, ref)
         sigma = self.noise_schedule.total_noise(batch.time).reshape(-1)

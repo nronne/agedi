@@ -167,6 +167,27 @@ its own masks.  To keep a slab in place while generating its elements:
    training step.  This is unchanged from earlier releases.  An explicit
    ``mask_x`` freezes elements strictly.
 
+Separate elements for slab and adsorbate
+----------------------------------------
+
+By default every atom can become every element in the training data, so a model of
+adsorbates on alloys can put a metal into the adsorbate or adsorbate elements into the
+slab.  ``--type_vocabularies split`` rules this out:
+
+.. code-block:: console
+
+   agedi train slabs.traj --noisers CellPositions,Types \
+       --mask MaskFixedPositions --type_vocabularies split
+
+The elements of atoms with and without ``FixAtoms`` are collected from the training data
+as two lists, which may overlap.  In training and in sampling, an atom whose position is
+fixed only takes elements from the first list and any other atom only from the second.
+The network is told which kind an atom is.
+
+When sampling, the atoms of a template belong to the slab, unless its ``mask_pos`` leaves
+them free, and the added atoms to the adsorbate.  A slab layer that is free to move counts
+as adsorbate, so fix the whole slab.  Inpainting is not supported.
+
 Inpainting
 ----------
 

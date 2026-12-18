@@ -136,6 +136,12 @@ default so you only need to set the values that differ from those defaults.
    type_corruption: null  # null = absorbing
    type_loss: score_entropy
 
+   # Elements that Types can give an atom:
+   #   shared : all in the training data
+   #   split  : separate lists for atoms with and without FixAtoms (slab and adsorbate);
+   #            needs mask: MaskFixedPositions or MaskFixed
+   type_vocabularies: shared
+
    # ---------------------------------------------------------------------------
    # Dataset splits and augmentation
    # ---------------------------------------------------------------------------

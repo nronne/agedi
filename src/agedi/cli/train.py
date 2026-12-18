@@ -11,7 +11,7 @@ click.rich_click.OPTION_GROUPS.update(
             },
             {
                 "name": "Diffusion Model Options",
-                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--time_encoding", "--time_dim", "--time_scale", "--conditioning_input", "--force_field", "--n_classes", "--type_corruption", "--type_loss"],
+                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--time_encoding", "--time_dim", "--time_scale", "--conditioning_input", "--force_field", "--n_classes", "--type_corruption", "--type_loss", "--type_vocabularies"],
             },
             {
                 "name": "Force Field Options",
@@ -407,6 +407,17 @@ _DEFAULT_NOISER = "CellPositions"
         "noise instead, which needs '--conditioning_input backbone'."
     ),
 )
+@click.option(
+    "--type_vocabularies",
+    type=click.Choice(["shared", "split"]),
+    default="shared",
+    show_default=True,
+    help=(
+        "Elements the Types noiser can give an atom: all in the training data, or "
+        "separate lists for atoms with and without FixAtoms, such as slab and "
+        "adsorbate. 'split' needs '--mask MaskFixedPositions' or 'MaskFixed'."
+    ),
+)
 @click.option("--progress_bar", is_flag=True, help="Show progress bar")
 @click.option(
     "--checkpoint",
@@ -545,6 +556,7 @@ def train(**params) -> None:
             n_classes=params["n_classes"],
             type_corruption=params["type_corruption"],
             type_loss=params["type_loss"],
+            type_vocabularies=params["type_vocabularies"],
             checkpoint=params["checkpoint"],
         )
         log_dir = params["log_dir"]

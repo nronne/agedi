@@ -122,6 +122,38 @@ def _build_type_map_from_data(data: Sequence["Atoms"]) -> List[int]:
     return [0] + sorted(unique_z)
 
 
+def _vocabularies_from_data(data: Sequence["Atoms"]) -> List[List[int]]:
+    """Elements of the atoms with and without an ASE ``FixAtoms`` constraint.
+
+    Parameters
+    ----------
+    data : Sequence[Atoms]
+        Training structures.
+
+    Returns
+    -------
+    List[List[int]]
+        Sorted atomic numbers of the fixed atoms, and of all others.
+    """
+    from ase.constraints import FixAtoms
+
+    fixed_elements: set = set()
+    free_elements: set = set()
+    for atoms in data:
+        fixed = np.zeros(len(atoms), dtype=bool)
+        for constraint in atoms.constraints:
+            if isinstance(constraint, FixAtoms):
+                fixed[constraint.index] = True
+        fixed_elements.update(atoms.numbers[fixed].tolist())
+        free_elements.update(atoms.numbers[~fixed].tolist())
+    if not fixed_elements or not free_elements:
+        raise ValueError(
+            "type_vocabularies='split' needs both atoms with and without a FixAtoms "
+            "constraint in the training data."
+        )
+    return [sorted(fixed_elements), sorted(free_elements)]
+
+
 def _cell_kwargs_from_data(data: Sequence["Atoms"], dof: str) -> Dict:
     """Arguments of a :class:`~agedi.diffusion.noisers.Cell` noiser for *data*.
 
@@ -166,7 +198,10 @@ def _cell_kwargs_from_data(data: Sequence["Atoms"], dof: str) -> Dict:
 
 
 def _build_types(
-    type_map: Optional[List[int]], corruption: Optional[str], loss: str
+    type_map: Optional[List[int]],
+    corruption: Optional[str],
+    loss: str,
+    vocabularies: Optional[List[List[int]]] = None,
 ) -> "Noiser":
     """Build the noiser of the elements for a corruption process and a loss.
 
@@ -178,6 +213,8 @@ def _build_types(
         ``"absorbing"`` (default) or ``"uniform"``.
     loss : str
         ``"score_entropy"``, ``"d3pm"`` or ``"one_hot"``.
+    vocabularies : List[List[int]], optional
+        Passed to the noiser.
 
     Returns
     -------
@@ -191,12 +228,17 @@ def _build_types(
                 "type_loss='one_hot' diffuses continuous vectors with Gaussian noise; "
                 f"type_corruption={corruption!r} does not apply to it."
             )
-        return OneHotTypes(type_map=type_map)
+        return OneHotTypes(type_map=type_map, vocabularies=vocabularies)
     if loss not in ("score_entropy", "d3pm"):
         raise ValueError(
             f"type_loss must be 'score_entropy', 'd3pm' or 'one_hot', got {loss!r}"
         )
-    return Types(type_map=type_map, corruption=corruption or "absorbing", loss=loss)
+    return Types(
+        type_map=type_map,
+        corruption=corruption or "absorbing",
+        loss=loss,
+        vocabularies=vocabularies,
+    )
 
 
 def _build_noisers(
@@ -209,6 +251,7 @@ def _build_noisers(
     cell_kwargs: Optional[Dict] = None,
     type_corruption: Optional[str] = None,
     type_loss: str = "score_entropy",
+    vocabularies: Optional[List[List[int]]] = None,
 ) -> List["Noiser"]:
     """Build a list of Noiser objects from a sequence of noiser names or objects.
 
@@ -247,8 +290,8 @@ def _build_noisers(
     cell_kwargs : dict, optional
         Arguments for a :class:`~agedi.diffusion.noisers.Cell` noiser built
         from its name, e.g. from :func:`_cell_kwargs_from_data`.
-    type_corruption, type_loss : str, optional
-        Corruption process and loss of the elements, see
+    type_corruption, type_loss, vocabularies : optional
+        Corruption process, loss and separate lists of the elements, see
         :func:`~agedi.functional.create_diffusion`.  They need ``"Types"`` to be
         given by name.
 
@@ -260,11 +303,13 @@ def _build_noisers(
     from agedi.diffusion.noisers import Noiser
 
     resolved_sde = _resolve_sde(sde) if sde is not None else None
-    if (type_corruption, type_loss) != (None, "score_entropy") and not any(
+    options = (type_corruption, type_loss, vocabularies)
+    if options != (None, "score_entropy", None) and not any(
         isinstance(n, str) and n in ("Types", "types") for n in noisers
     ):
         raise ValueError(
-            "type_corruption and type_loss require 'Types' in noisers, by name."
+            "type_corruption, type_loss and separate vocabularies require 'Types' in "
+            "noisers, by name."
         )
     noiser_list = []
     for noiser in noisers:
@@ -299,7 +344,7 @@ def _build_noisers(
                 "Use Noiser.register() to add a custom noiser."
             )
         if noiser in ("Types", "types"):
-            noiser_list.append(_build_types(type_map, type_corruption, type_loss))
+            noiser_list.append(_build_types(type_map, *options))
         elif noiser in ("Cell", "cell"):
             noiser_list.append(Noiser._registry[noiser](cell_kwargs=cell_kwargs))
         elif noiser in ("FractionalPositions", "fractional_positions") and sde == "ve":
