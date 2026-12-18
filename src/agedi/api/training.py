@@ -78,6 +78,8 @@ _TRAIN_FROM_ATOMS_KEYS = frozenset(
         "sampler",
         "loss_weighting",
         "fully_connected",
+        "type_corruption",
+        "type_loss",
     ]
 )
 
@@ -468,6 +470,8 @@ def train_from_atoms(
     sampler: str = "em",
     loss_weighting: str = "uniform",
     fully_connected: bool = False,
+    type_corruption: Optional[str] = None,
+    type_loss: str = "score_entropy",
     **trainer_kwargs,
 ) -> Tuple["Agedi", Dataset, Trainer]:
     """Build (or restore), train, and return an AGeDi model from ASE Atoms data.
@@ -652,6 +656,14 @@ def train_from_atoms(
         element types present in *data* are used.  Must not exceed the number
         of distinct types in the training data.  Ignored when *checkpoint* is
         provided (the vocabulary is loaded from the checkpoint).
+    type_corruption:
+        How the ``"Types"`` noiser corrupts the elements: ``"absorbing"`` (default)
+        masks them, ``"uniform"`` replaces them by random ones.
+    type_loss:
+        What the ``"Types"`` noiser is trained with: ``"score_entropy"`` (default),
+        ``"d3pm"`` for the variational bound of D3PM, or ``"one_hot"`` for Gaussian
+        diffusion of one-hot vectors, rounded at the end.  The last has no
+        *type_corruption* and needs ``conditioning_input="backbone"``.
     **trainer_kwargs:
         Additional keyword arguments forwarded to :func:`create_trainer`
         when *trainer* is ``None``.  Common keys: ``epochs``, ``max_time``,
@@ -749,6 +761,8 @@ def train_from_atoms(
             sampler=sampler,
             loss_weighting=loss_weighting,
             fully_connected=fully_connected,
+            type_corruption=type_corruption,
+            type_loss=type_loss,
             cell_kwargs=(
                 _cell_kwargs_from_data(data, cell_dof)
                 if any(n in ("Cell", "cell") for n in noisers if isinstance(n, str))

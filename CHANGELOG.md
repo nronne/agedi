@@ -5,6 +5,14 @@ All notable changes to AGeDi will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Variants of element diffusion** — `--type_corruption uniform` replaces elements by
+  random ones instead of masking them. `--type_loss d3pm` trains the variational bound
+  of D3PM, and `--type_loss one_hot` uses Gaussian diffusion of one-hot vectors
+  (`OneHotTypes`). The defaults are unchanged.
+
 ## [1.6.0] - 2026-12-17
 
 ### Added

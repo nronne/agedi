@@ -595,6 +595,9 @@ class Diffusion:
             if pbc is not None:
                 setattr(new_graph, "pbc", pbc)
 
+        for noiser in self.noisers:
+            noiser.finalize_start(new_graph)
+
         return new_graph
 
     def _prepare_template(
@@ -713,6 +716,9 @@ class Diffusion:
                 new_val = marginal
 
             setattr(graph, key, new_val)
+
+        for noiser in self.noisers:
+            noiser.finalize_start(graph)
 
         return graph
 

@@ -464,6 +464,18 @@ class Noiser(ABC, torch.nn.Module):
             self.prior.get_callable(batch)(),
         )
 
+    def finalize_start(self, graph: AtomsGraph) -> None:
+        """Complete the start values of a structure, in place.
+
+        Called once the atoms of a template and all masks are in place, unlike
+        :meth:`initialize_graph`.  Does nothing by default.
+
+        Parameters
+        ----------
+        graph: AtomsGraph
+            A single structure at the start of the reverse diffusion.
+        """
+
     def forward_marginal(self, batch: AtomsGraph, ref: torch.Tensor) -> torch.Tensor:
         """Sample the forward marginal ``q(z_t | z_0=ref)`` at ``batch.time``.
 

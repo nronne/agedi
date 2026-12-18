@@ -52,6 +52,8 @@ def create_diffusion(
     sampler: str = "em",
     loss_weighting: str = "uniform",
     fully_connected: bool = False,
+    type_corruption: Optional[str] = None,
+    type_loss: str = "score_entropy",
 ) -> "Agedi":
     """Create a diffusion model for script-based training and sampling.
 
@@ -190,6 +192,14 @@ def create_diffusion(
         Arguments for a ``"Cell"`` noiser given by name, see
         :class:`~agedi.diffusion.noisers.Cell`.  Filled in by
         :func:`train_from_atoms` from its ``cell_dof`` and the training data.
+    type_corruption : str, optional
+        How ``"Types"`` corrupts the elements: ``"absorbing"`` (default) masks them,
+        ``"uniform"`` replaces them by random ones.
+    type_loss : str, optional
+        What ``"Types"`` is trained with: ``"score_entropy"`` (default), ``"d3pm"`` for
+        the variational bound of D3PM, or ``"one_hot"`` for Gaussian diffusion of
+        one-hot vectors, rounded at the end.  The last has no *type_corruption* and
+        needs ``conditioning_input="backbone"``.
 
     Returns
     -------
@@ -197,10 +207,17 @@ def create_diffusion(
         A freshly initialised :class:`~agedi.Agedi` model.
     """
     from agedi import Agedi
+    from agedi.diffusion.noisers import OneHotTypes
+    from agedi.models.conditionings import OneHotTypesConditioning
 
     torch_device = torch.device(device) if device is not None else torch.device(
         "cuda" if torch.cuda.is_available() else "cpu"
     )
+
+    # Build noiser objects first so that the TypesScore head can inherit the
+    # correct n_classes from the Types noiser (via the object-based fallback
+    # in the PaiNN factory).
+    noiser_modules = _build_noisers(noisers, sde=sde, type_map=type_map, prediction_type=prediction_type, sampler=sampler, loss_weighting=loss_weighting, cell_kwargs=cell_kwargs, type_corruption=type_corruption, type_loss=type_loss)
 
     conditioning_modules = _build_conditioning(
         conditioning,
@@ -209,6 +226,8 @@ def create_diffusion(
         time_dim=time_dim,
         time_scale=time_scale,
     )
+    one_hot = [n for n in noiser_modules if isinstance(n, OneHotTypes)]
+    conditioning_modules += [OneHotTypesConditioning(n.n_classes) for n in one_hot]
     head_dim = feature_size + sum(module.output_dim for module in conditioning_modules)
 
     # Resolve the cutoff sentinel.
@@ -221,11 +240,6 @@ def create_diffusion(
     else:
         backbone_cutoff = cutoff
 
-    # Build noiser objects first so that the TypesScore head can inherit the
-    # correct n_classes from the Types noiser (via the object-based fallback
-    # in the PaiNN factory).
-    noiser_modules = _build_noisers(noisers, sde=sde, type_map=type_map, prediction_type=prediction_type, sampler=sampler, loss_weighting=loss_weighting, cell_kwargs=cell_kwargs)
-
     translator, representation, heads = _build_score_components(
         model,
         backbone_cutoff,
@@ -236,6 +250,12 @@ def create_diffusion(
         n_rbf=n_rbf,
         conditioning_input=conditioning_input,
     )
+    if one_hot and not getattr(representation, "conditioning_dim", 0):
+        raise ValueError(
+            "Diffusion of one-hot vectors needs conditioning_input='backbone', so that "
+            "message passing sees them.  Use the same setting for models it is "
+            "compared with."
+        )
 
     score_model = ScoreModel(
         translator=translator,

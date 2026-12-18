@@ -66,6 +66,49 @@ Discrete atom types can be diffused by adding a
 
 The unit cell can be diffused as well, see :doc:`variable_cell`.
 
+Variants of element diffusion
+-----------------------------
+
+The corruption process and the loss of ``Types`` can be swapped, to measure how much
+they matter:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Value
+     - Meaning
+   * - ``--type_corruption``
+     - ``absorbing`` (default)
+     - Elements are masked
+   * -
+     - ``uniform``
+     - Elements are replaced by random ones, at the same rate
+   * - ``--type_loss``
+     - ``score_entropy`` (default)
+     - The network predicts ratios of marginals (Lou et al. 2024)
+   * -
+     - ``d3pm``
+     - The network predicts the clean element; variational bound of D3PM (Austin et
+       al. 2021)
+   * -
+     - ``one_hot``
+     - Gaussian diffusion of one-hot vectors, rounded at the end, as in EDM
+       (Hoogeboom et al. 2022)
+
+Both losses work with both corruption processes, and all samplers with all variants.
+``one_hot`` has a corruption process of its own and does not support inpainting.  It
+needs ``--conditioning_input backbone``, because message passing has to see the noised
+vectors.  Train the variants it is compared with using the same setting; otherwise the
+comparison also measures where the time enters the network.
+
+The bound of D3PM is divided into 100 steps rather than the 1000 of the paper, since its
+first step, which is rare and has a large weight, made training unreliable with 1000.
+For another number pass ``Types(type_map=..., loss="d3pm", d3pm_steps=...)`` as noiser.
+
+The three losses have different scales.  With several noisers they therefore also
+change the weight of the elements relative to the positions.
+
 Sampling semantics
 ------------------
 

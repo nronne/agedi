@@ -115,6 +115,8 @@ Important options:
 - ``--confinement zmin zmax``: z-direction confinement bounds (required for ``ConfinedCellPositions``)
 - ``--n_classes N``: restrict the ``Types`` noiser vocabulary to the first *N* element types
   (sorted by atomic number); defaults to all distinct types found in the training data
+- ``--type_corruption``, ``--type_loss``: corruption process and loss of the elements;
+  see :doc:`../concepts`
 - ``--canonical_cell``: store unit cells in canonical lower-triangular form
 - ``--force_field``: train a force-field head jointly with the diffusion score (see below)
 

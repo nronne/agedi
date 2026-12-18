@@ -165,6 +165,40 @@ def _cell_kwargs_from_data(data: Sequence["Atoms"], dof: str) -> Dict:
     }
 
 
+def _build_types(
+    type_map: Optional[List[int]], corruption: Optional[str], loss: str
+) -> "Noiser":
+    """Build the noiser of the elements for a corruption process and a loss.
+
+    Parameters
+    ----------
+    type_map : List[int], optional
+        Passed to the noiser.
+    corruption : str, optional
+        ``"absorbing"`` (default) or ``"uniform"``.
+    loss : str
+        ``"score_entropy"``, ``"d3pm"`` or ``"one_hot"``.
+
+    Returns
+    -------
+    Noiser
+    """
+    from agedi.diffusion.noisers import OneHotTypes, Types
+
+    if loss == "one_hot":
+        if corruption is not None:
+            raise ValueError(
+                "type_loss='one_hot' diffuses continuous vectors with Gaussian noise; "
+                f"type_corruption={corruption!r} does not apply to it."
+            )
+        return OneHotTypes(type_map=type_map)
+    if loss not in ("score_entropy", "d3pm"):
+        raise ValueError(
+            f"type_loss must be 'score_entropy', 'd3pm' or 'one_hot', got {loss!r}"
+        )
+    return Types(type_map=type_map, corruption=corruption or "absorbing", loss=loss)
+
+
 def _build_noisers(
     noisers: Sequence[Union[str, "Noiser"]],
     sde: Union[str, "SDE", None] = None,
@@ -173,6 +207,8 @@ def _build_noisers(
     sampler: str = "em",
     loss_weighting: str = "uniform",
     cell_kwargs: Optional[Dict] = None,
+    type_corruption: Optional[str] = None,
+    type_loss: str = "score_entropy",
 ) -> List["Noiser"]:
     """Build a list of Noiser objects from a sequence of noiser names or objects.
 
@@ -211,15 +247,25 @@ def _build_noisers(
     cell_kwargs : dict, optional
         Arguments for a :class:`~agedi.diffusion.noisers.Cell` noiser built
         from its name, e.g. from :func:`_cell_kwargs_from_data`.
+    type_corruption, type_loss : str, optional
+        Corruption process and loss of the elements, see
+        :func:`~agedi.functional.create_diffusion`.  They need ``"Types"`` to be
+        given by name.
 
     Returns
     -------
     List[Noiser]
         Instantiated noisers in the same order as *noisers*.
     """
-    from agedi.diffusion.noisers import Noiser, Types
+    from agedi.diffusion.noisers import Noiser
 
     resolved_sde = _resolve_sde(sde) if sde is not None else None
+    if (type_corruption, type_loss) != (None, "score_entropy") and not any(
+        isinstance(n, str) and n in ("Types", "types") for n in noisers
+    ):
+        raise ValueError(
+            "type_corruption and type_loss require 'Types' in noisers, by name."
+        )
     noiser_list = []
     for noiser in noisers:
         if isinstance(noiser, Noiser):
@@ -252,8 +298,8 @@ def _build_noisers(
                 f"Available built-in noisers: {sorted(Noiser._registry)}. "
                 "Use Noiser.register() to add a custom noiser."
             )
-        if noiser in ("Types", "types") and type_map is not None:
-            noiser_list.append(Types(type_map=type_map))
+        if noiser in ("Types", "types"):
+            noiser_list.append(_build_types(type_map, type_corruption, type_loss))
         elif noiser in ("Cell", "cell"):
             noiser_list.append(Noiser._registry[noiser](cell_kwargs=cell_kwargs))
         elif noiser in ("FractionalPositions", "fractional_positions") and sde == "ve":

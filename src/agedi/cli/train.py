@@ -11,7 +11,7 @@ click.rich_click.OPTION_GROUPS.update(
             },
             {
                 "name": "Diffusion Model Options",
-                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--time_encoding", "--time_dim", "--time_scale", "--conditioning_input", "--force_field", "--n_classes"],
+                "options": ["--noisers", "--sde", "--cell_dof", "--conditioning", "--conditioning_type", "--time_encoding", "--time_dim", "--time_scale", "--conditioning_input", "--force_field", "--n_classes", "--type_corruption", "--type_loss"],
             },
             {
                 "name": "Force Field Options",
@@ -388,6 +388,25 @@ _DEFAULT_NOISER = "CellPositions"
         "data are used automatically. Only relevant when '--noisers Types' is specified."
     ),
 )
+@click.option(
+    "--type_corruption",
+    type=click.Choice(["absorbing", "uniform"]),
+    default=None,
+    help=(
+        "How the Types noiser corrupts the elements: it masks them (absorbing, the "
+        "default) or replaces them by random ones (uniform)."
+    ),
+)
+@click.option(
+    "--type_loss",
+    type=click.Choice(["score_entropy", "d3pm", "one_hot"]),
+    default="score_entropy",
+    show_default=True,
+    help=(
+        "Loss of the Types noiser.  'one_hot' diffuses one-hot vectors with Gaussian "
+        "noise instead, which needs '--conditioning_input backbone'."
+    ),
+)
 @click.option("--progress_bar", is_flag=True, help="Show progress bar")
 @click.option(
     "--checkpoint",
@@ -524,6 +543,8 @@ def train(**params) -> None:
             progress_bar=params["progress_bar"],
             repeat_epoch=params["repeat_epoch"],
             n_classes=params["n_classes"],
+            type_corruption=params["type_corruption"],
+            type_loss=params["type_loss"],
             checkpoint=params["checkpoint"],
         )
         log_dir = params["log_dir"]

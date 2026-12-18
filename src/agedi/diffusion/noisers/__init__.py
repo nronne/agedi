@@ -4,6 +4,7 @@ from .pos import PositionsNoiser, Positions, CellPositions, ConfinedCellPosition
 from .frac import FractionalPositions
 from .cell import Cell
 from .types import Types, TypesNoiser
+from .onehot import OneHotTypes
 
 # ---------------------------------------------------------------------------
 # Built-in noiser registry entries
@@ -41,5 +42,6 @@ __all__ = [
     "FractionalPositions",
     "Cell",
     "Types",
+    "OneHotTypes",
     "TypesNoiser",
 ]

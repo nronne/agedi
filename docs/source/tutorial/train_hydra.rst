@@ -128,6 +128,14 @@ default so you only need to set the values that differ from those defaults.
    # are used automatically.  Only relevant when 'Types' is in noisers.
    n_classes: null
 
+   # Corruption process and loss of the Types noiser.
+   #   type_corruption : absorbing (mask elements) | uniform (replace by random ones)
+   #   type_loss       : score_entropy | d3pm | one_hot
+   # one_hot diffuses one-hot vectors with Gaussian noise.  It requires
+   # type_corruption: null and conditioning_input: backbone.
+   type_corruption: null  # null = absorbing
+   type_loss: score_entropy
+
    # ---------------------------------------------------------------------------
    # Dataset splits and augmentation
    # ---------------------------------------------------------------------------
